@@ -13,7 +13,8 @@ Several files are processed at the same time. Each file shows its own status and
 
 * **Download:** open the latest successful run under **Actions → Build** in this repository and download the
   `CloudFileRefresher-win-x64` artifact. It contains a single `CloudFileRefresher.exe`: no install and no .NET needed.
-* **Or build it yourself:** see [Building](#building).
+* **Or build it yourself:** double-click `build.cmd` in the repository folder (needs the .NET 10 SDK). It puts the
+  release `CloudFileRefresher.exe` right next to it. Run it again after each `git pull` to update the exe.
 
 Run it as yourself, **not** "as administrator". Your cloud files belong to your own Windows session.
 
@@ -88,7 +89,14 @@ Code layout:
 
 ## Building
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+Double-click **`build.cmd`** in the repository folder. It runs the tests, builds the self-contained release exe and
+copies it to `CloudFileRefresher.exe` in the repository folder, replacing the previous one. Close the app first, or
+the old exe can't be replaced. The exe is not committed to git (`.gitignore` excludes it). From a script, use
+`build.cmd --skip-tests --no-pause`.
+
+Or run the steps yourself:
 
 ```bash
 dotnet test tests/CloudFileRefresher.Tests
@@ -98,5 +106,5 @@ dotnet test tests/CloudFileRefresher.Tests
 dotnet publish src/CloudFileRefresher/CloudFileRefresher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
 ```
 
-The second command produces `publish/CloudFileRefresher.exe`. CI (`.github/workflows/build.yml`) also starts the
+The second command produces `publish/CloudFileRefresher.exe`. CI builds with `build.cmd`, then starts the
 real app on Windows with `--smoke-test` and keeps a screenshot as a build artifact.

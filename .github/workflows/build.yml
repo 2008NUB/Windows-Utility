@@ -23,11 +23,9 @@ jobs:
       - name: Test
         run: dotnet test tests/CloudFileRefresher.Tests -c Release
 
-      - name: Publish single-file exe (no .NET install needed)
-        run: >
-          dotnet publish src/CloudFileRefresher/CloudFileRefresher.csproj -c Release -r win-x64
-          --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
-          -p:EnableCompressionInSingleFile=true -o publish
+      - name: Build the release exe with build.cmd (as people do locally)
+        shell: cmd
+        run: build.cmd --skip-tests --no-pause
 
       - name: Smoke test (start the app, scan a sample folder, save a screenshot)
         shell: pwsh
@@ -41,7 +39,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force smoke | Out-Null
           $shot = Join-Path (Resolve-Path smoke) 'screenshot.png'
-          $p = Start-Process -FilePath publish\CloudFileRefresher.exe -ArgumentList '--smoke-test', "`"$shot`"", "`"$sample`"" -PassThru
+          $p = Start-Process -FilePath CloudFileRefresher.exe -ArgumentList '--smoke-test', "`"$shot`"", "`"$sample`"" -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'The app did not exit in time.' }
           if ($p.ExitCode -ne 0) {
             Get-Content (Join-Path (Resolve-Path smoke) 'screenshot.error.txt') -ErrorAction SilentlyContinue
@@ -52,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: CloudFileRefresher-win-x64
-          path: publish/CloudFileRefresher.exe
+          path: CloudFileRefresher.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v5
