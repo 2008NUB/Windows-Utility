@@ -105,6 +105,37 @@ public class CloudFileProcessorTests
         Assert.Equal(0, download.CurrentCount); // never took the other file's slot
     }
 
+    [Fact]
+    public async Task DirectDownloadStillRunning_KeepsItsSlot_AndIsNotStartedTwice()
+    {
+        const string path = @"C:\DC\Slow\Tower.rvt";
+        using var gate = new ManualResetEventSlim(false);
+        var file = _api.Add(path, f => { f.ProviderHandlesPin = false; f.HydrateGate = gate; });
+        using var download = new SemaphoreSlim(1);
+        var options = Fast with { DownloadSlots = download, StepTimeout = TimeSpan.FromMilliseconds(400) };
+        var processor = new CloudFileProcessor(_api);
+        try
+        {
+            var first = await processor.ProcessAsync(path, options);
+
+            Assert.Equal(FileStage.Failed, first.Stage); // timed out while the direct download kept going
+            Assert.Equal(0, download.CurrentCount);    // ...and it still holds its download slot
+
+            // A retry (e.g. "Tick problems" then Start) while the first direct download is still running.
+            var retry = await processor.ProcessAsync(path, options with { DownloadSlots = null });
+            Assert.Equal(FileStage.Failed, retry.Stage);
+            Assert.Equal(1, _api.Calls.Count(c => c == "Hydrate")); // joined the running request instead of a second one
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        await WaitUntil(() => CloudFileProcessor.RunningDirectRequest(path) is null);
+        await WaitUntil(() => download.CurrentCount == 1); // slot given back when the download ended
+        Assert.Equal(file.Size, file.OnDisk);
+    }
+
     private static async Task WaitUntil(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);

@@ -15,6 +15,18 @@ namespace CloudFileRefresher.Core.Processing;
 /// </summary>
 public sealed class CloudFileProcessor(ICloudFileApi api)
 {
+    /// <summary>
+    /// Direct requests still running, by file. A direct download blocks until the file is downloaded, so it can
+    /// outlive the wait for it (time-out or cancel). It is never started twice for one file (e.g. on a retry), and it
+    /// keeps its download slot until it ends.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task> DirectRequests =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The direct request still running for a file, if any.</summary>
+    internal static Task? RunningDirectRequest(string path) =>
+        DirectRequests.TryGetValue(path, out Task? task) && !task.IsCompleted ? task : null;
+
     private const string LocalChangesMessage = "Has local changes that haven't uploaded yet – left alone so no work is lost.";
     private const string InUseMessage = "Open in another program (e.g. Revit) – close it and run again.";
 
@@ -143,6 +155,8 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            // A direct "free up space" may still be running: let it finish (it is quick) before setting the file back.
+            if (repinIfInterrupted) RunningDirectRequest(path)?.Wait(TimeSpan.FromSeconds(5));
             if (repinIfInterrupted && TryPin(path))
                 return new(FileStage.Canceled, "Canceled – set back to “Always keep on this device”.");
             return new(FileStage.Canceled, pinned
@@ -156,7 +170,17 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         finally
         {
             freeUpSlot.Dispose();
-            downloadSlot.Dispose();
+            // A direct download still running counts against the download limit until it ends.
+            if (pinned && RunningDirectRequest(path) is { } running)
+            {
+                Slot slot = downloadSlot;
+                running.ContinueWith(_ => slot.Dispose(), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            else
+            {
+                downloadSlot.Dispose();
+            }
         }
     }
 
@@ -315,12 +339,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                 directAttempts++;
                 sinceDirectAttempt.Restart();
                 directError = null;
-                direct = Task.Factory.StartNew(directAction, CancellationToken.None,
-                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                // If we stop waiting (cancel/timeout) the attempt may fail later: observe it so it isn't unhandled.
-                _ = direct.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                direct = StartDirect(path, directAction);
             }
 
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
@@ -329,6 +348,34 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                 delay = TimeSpan.FromTicks((long)(delay.Ticks * 1.5));
                 if (delay > options.PollInterval) delay = options.PollInterval;
             }
+        }
+    }
+
+    /// <summary>Starts a direct request, or joins the one still running for this file.</summary>
+    private static Task StartDirect(string path, Action directAction)
+    {
+        while (true)
+        {
+            if (RunningDirectRequest(path) is { } running) return running;
+
+            var task = new Task(directAction, TaskCreationOptions.LongRunning);
+            if (DirectRequests.TryGetValue(path, out Task? old))
+            {
+                if (!old.IsCompleted || !DirectRequests.TryUpdate(path, task, old)) continue;
+            }
+            else if (!DirectRequests.TryAdd(path, task))
+            {
+                continue;
+            }
+
+            // If we stop waiting (cancel/time-out) the request may fail later: observe it so it isn't unhandled.
+            task.ContinueWith(t =>
+            {
+                _ = t.Exception;
+                DirectRequests.TryRemove(new KeyValuePair<string, Task>(path, t));
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            task.Start(TaskScheduler.Default);
+            return task;
         }
     }
 
@@ -383,7 +430,17 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         }
 
         /// <summary>Frees the slot; safe to call more than once.</summary>
-        public void Dispose() => Interlocked.Exchange(ref _semaphore, null)?.Release();
+        public void Dispose()
+        {
+            try
+            {
+                Interlocked.Exchange(ref _semaphore, null)?.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The run has ended and its limits are gone.
+            }
+        }
     }
 
     private static string EndSentence(string text)
