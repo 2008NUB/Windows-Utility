@@ -58,6 +58,15 @@ public sealed class SettingsStore
         if (settings.SettingsVersion < 2 && string.Equals(settings.FileTypes?.Trim(), ".rvt", StringComparison.OrdinalIgnoreCase))
             settings.FileTypes = AppSettings.DefaultFileTypes;
 
+        // Version 2 had one "files at a time" value for both steps. Keep it for downloads; freeing up space is
+        // light, so the old default (4) becomes the new free-up default.
+        if (settings.SettingsVersion < 3 && settings.LegacyMaxParallel is int old)
+        {
+            settings.DownloadParallel = old;
+            settings.FreeUpParallel = old == 4 ? AppSettings.DefaultFreeUpParallel : old;
+        }
+
+        settings.LegacyMaxParallel = null;
         settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
         return settings;
     }
