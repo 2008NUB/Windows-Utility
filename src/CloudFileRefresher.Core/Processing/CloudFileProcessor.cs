@@ -15,6 +15,9 @@ namespace CloudFileRefresher.Core.Processing;
 /// </summary>
 public sealed class CloudFileProcessor(ICloudFileApi api)
 {
+    private const string LocalChangesMessage = "Has local changes that haven't uploaded yet – left alone so no work is lost.";
+    private const string InUseMessage = "Open in another program (e.g. Revit) – close it and run again.";
+
     public async Task<FileResult> ProcessAsync(string path, ProcessingOptions options,
         IProgress<FileProgress>? progress = null, CancellationToken cancellationToken = default)
     {
@@ -24,6 +27,9 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         Slot freeUpSlot = Slot.None, downloadSlot = Slot.None;
         try
         {
+            if (options.Monitor is { Tripped: true } monitor)
+                return NotStartedResult(monitor);
+
             progress?.Report(new(FileStage.Checking, "Checking…"));
             CloudFileInfo info = api.GetInfo(path);
             if (!info.Exists)
@@ -43,7 +49,8 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                     () => progress?.Report(new(FileStage.Queued, "Waiting for a free-up slot…")), cancellationToken).ConfigureAwait(false);
                 if (freeUpSlot.Waited)
                 {
-                    // The file may have changed while it waited for a slot.
+                    // Other files may have failed, or this file may have changed, while it waited for a slot.
+                    if (options.Monitor is { Tripped: true } m) return NotStartedResult(m);
                     progress?.Report(new(FileStage.Checking, "Checking…"));
                     info = api.GetInfo(path);
                     if (!info.Exists)
@@ -54,24 +61,34 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             if (freeUp && !info.IsOnlineOnly)
             {
                 if (info.InSync == CloudInSyncState.NotInSync)
-                    return new(FileStage.Skipped, "Has local changes that haven't uploaded yet – left alone so no work is lost.", info);
+                    return new(FileStage.Skipped, LocalChangesMessage, info);
                 if (api.IsInUse(path))
-                    return new(FileStage.Skipped, "Open in another program (e.g. Revit) – close it and run again.", info);
+                    return new(FileStage.Skipped, InUseMessage, info);
 
                 progress?.Report(new(FileStage.FreeingUpSpace, "Freeing up space…"));
                 repinIfInterrupted = keep; // in Refresh mode, never leave a file half-way if something goes wrong
                 api.SetPinState(path, CloudPinState.Unpinned);
 
-                var (freed, error) = await WaitForAsync(path,
+                WaitResult freed = await WaitForAsync(path,
                     isDone: i => i.IsOnlineOnly,
-                    directAction: () => api.Dehydrate(path),
+                    directAction: () => DehydrateIfStillSafe(path),
                     onTick: (_, direct) => progress?.Report(new(FileStage.FreeingUpSpace, direct
                         ? "Sync app didn't respond – freeing up space directly…"
                         : "Freeing up space – waiting for the sync app…")),
-                    step: "free up space", options, cancellationToken).ConfigureAwait(false);
+                    step: "free up space", options, isDownload: false, cancellationToken).ConfigureAwait(false);
 
-                if (error is not null) return Fail(path, error, freed, repinIfInterrupted);
-                info = freed!;
+                if (freed.SkipReason is { } skip)
+                    return Finish(path, FileStage.Skipped, skip, freed.Info, repinIfInterrupted);
+                if (freed.Error is { } error)
+                {
+                    options.Monitor?.ReportStepFailed();
+                    return Finish(path, FileStage.Failed, error, freed.Info, repinIfInterrupted);
+                }
+                // Only a file that finishes completely resets the failure count: with the sync app down, a forced
+                // free-up can still succeed while every download fails.
+                if (keep) options.Monitor?.ReportProgress();
+                else options.Monitor?.ReportStepSucceeded();
+                info = freed.Info!;
             }
             freeUpSlot.Dispose();
 
@@ -86,7 +103,16 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                 () => progress?.Report(freeUp
                     ? new(FileStage.OnlineOnly, "Online-only – waiting for a download slot…")
                     : new(FileStage.Queued, "Waiting for a download slot…")), cancellationToken).ConfigureAwait(false);
+            if (!freeUp && downloadSlot.Waited && options.Monitor is { Tripped: true } tripped)
+                return NotStartedResult(tripped);
+
             progress?.Report(new(FileStage.Downloading, "Setting “Always keep on this device”…", 0));
+            if (info.PinState == CloudPinState.Pinned && !info.IsFullyLocal)
+            {
+                // Already pinned but not downloaded (a stuck download): setting Pinned again would change nothing,
+                // so the sync app would not notice. Clear the pin first so it sees a fresh request.
+                api.SetPinState(path, CloudPinState.Unspecified);
+            }
             api.SetPinState(path, CloudPinState.Pinned);
             repinIfInterrupted = false;
             pinned = true;
@@ -94,7 +120,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             if (!options.WaitForDownload)
                 return new(FileStage.Done, "Set to “Always keep on this device” – the sync app downloads it in the background.", info);
 
-            var (local, downloadError) = await WaitForAsync(path,
+            WaitResult local = await WaitForAsync(path,
                 isDone: i => i.IsFullyLocal,
                 directAction: () => api.Hydrate(path),
                 onTick: (i, direct) => progress?.Report(new(FileStage.Downloading,
@@ -102,14 +128,18 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                     : direct ? "No download progress yet – asking Windows to download it directly…"
                     : "Waiting for the download to start…",
                     i.OnDiskBytes > 0 ? i.LocalPercent : null)),
-                step: "download", options, cancellationToken).ConfigureAwait(false);
+                step: "download", options, isDownload: true, cancellationToken).ConfigureAwait(false);
 
-            if (downloadError is not null)
-                return new(FileStage.Failed, $"{EndSentence(downloadError)} The file stays set to “Always keep on this device”, so the sync app will keep trying.", local);
+            if (local.Error is { } downloadError)
+            {
+                options.Monitor?.ReportStepFailed();
+                return new(FileStage.Failed, $"{EndSentence(downloadError)} The file stays set to “Always keep on this device”, so the sync app will keep trying.", local.Info);
+            }
+            options.Monitor?.ReportStepSucceeded();
 
             return new(FileStage.Done, freeUp
                 ? $"Refreshed – fresh copy downloaded ({Elapsed(total)})."
-                : $"Available on this device ({Elapsed(total)}).", local);
+                : $"Available on this device ({Elapsed(total)}).", local.Info);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -121,12 +151,208 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         }
         catch (Exception ex)
         {
-            return Fail(path, ex.Message, null, repinIfInterrupted);
+            return Finish(path, FileStage.Failed, ex.Message, null, repinIfInterrupted);
         }
         finally
         {
             freeUpSlot.Dispose();
             downloadSlot.Dispose();
+        }
+    }
+
+    private static FileResult NotStartedResult(RunMonitor monitor) => new(FileStage.Canceled,
+        $"Not started – {monitor.FailuresInARow} files in a row failed, so the sync app doesn't seem to be working. " +
+        "Check Desktop Connector, then use “Tick problems” and Start.");
+
+    /// <summary>
+    /// The direct "free up space" runs a while after the checks before unpinning. Check again right before it, so a
+    /// file that was opened or changed in the meantime is never freed up by force.
+    /// </summary>
+    private void DehydrateIfStillSafe(string path)
+    {
+        CloudFileInfo now = api.GetInfo(path);
+        if (now.InSync == CloudInSyncState.NotInSync) throw new SkipException(LocalChangesMessage);
+        if (now.InSync != CloudInSyncState.InSync)
+            throw new SkipException("Couldn't confirm it is fully uploaded – not freed up by force, so no work is lost.");
+        if (api.IsInUse(path)) throw new SkipException(InUseMessage);
+        api.Dehydrate(path);
+    }
+
+    private FileResult Finish(string path, FileStage stage, string message, CloudFileInfo? info, bool repin)
+    {
+        message = EndSentence(message);
+        if (repin && TryPin(path)) message += " The file was set back to “Always keep on this device”.";
+        return new(stage, message, info);
+    }
+
+    private bool TryPin(string path)
+    {
+        try
+        {
+            api.SetPinState(path, CloudPinState.Pinned);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private sealed record WaitResult(CloudFileInfo? Info, string? Error = null, string? SkipReason = null);
+
+    /// <summary>Thrown by a direct action that decided not to go ahead; the file is skipped, not failed.</summary>
+    private sealed class SkipException(string message) : Exception(message);
+
+    /// <summary>
+    /// Polls the file until <paramref name="isDone"/>, quickly at first and then every <see cref="ProcessingOptions.PollInterval"/>.
+    /// If the step stalls, runs <paramref name="directAction"/> in the background.
+    /// <list type="bullet">
+    /// <item>Free up space: stalled after <see cref="ProcessingOptions.FreeUpGracePeriod"/>; a failed direct attempt
+    /// gets one more grace period (the sync app may still finish) before its error is returned.</item>
+    /// <item>Download: stalled once nothing in the run has progressed for <see cref="ProcessingOptions.ProviderGracePeriod"/>
+    /// (or this file alone for <see cref="ProcessingOptions.QueuedStallFactor"/> grace periods, as it may just be queued).
+    /// A failed direct attempt is retried; its error is returned after <see cref="ProcessingOptions.DirectDownloadAttempts"/>
+    /// attempts without progress.</item>
+    /// </list>
+    /// Errors reading the file are tolerated for <see cref="ProcessingOptions.TransientErrorTolerance"/>, and time spent
+    /// asleep doesn't count.
+    /// </summary>
+    private async Task<WaitResult> WaitForAsync(
+        string path,
+        Func<CloudFileInfo, bool> isDone,
+        Action directAction,
+        Action<CloudFileInfo, bool> onTick,
+        string step,
+        ProcessingOptions options,
+        bool isDownload,
+        CancellationToken cancellationToken)
+    {
+        TimeSpan grace = isDownload ? options.ProviderGracePeriod : options.FreeUpGracePeriod;
+        RunMonitor? monitor = options.Monitor;
+        TimeSpan deadline = options.StepTimeout;
+        var elapsed = Stopwatch.StartNew();
+        var sinceChange = Stopwatch.StartNew();
+        var sinceGoodRead = Stopwatch.StartNew();
+        var sinceLastCheck = Stopwatch.StartNew();
+        TimeSpan delay = options.FirstPollInterval < options.PollInterval ? options.FirstPollInterval : options.PollInterval;
+        long lastOnDisk = long.MinValue;
+        CloudFileInfo? lastInfo = null;
+        string? lastReadError = null;
+        Task? direct = null;
+        int maxAttempts = isDownload ? Math.Max(1, options.DirectDownloadAttempts) : 1;
+        int directAttempts = 0;
+        var sinceDirectAttempt = new Stopwatch();
+        Exception? directError = null;
+        var sinceDirectError = new Stopwatch();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // A much longer pause than expected means the PC was asleep: don't count that time.
+            TimeSpan gap = sinceLastCheck.Elapsed - delay;
+            if (gap >= options.SleepDetectionGap)
+            {
+                deadline += gap;
+                sinceChange.Restart();
+                sinceGoodRead.Restart();
+                if (directError is not null) sinceDirectError.Restart();
+            }
+            sinceLastCheck.Restart();
+
+            CloudFileInfo? info = TryRead(path, ref lastReadError);
+            if (info is not null)
+            {
+                sinceGoodRead.Restart();
+                lastInfo = info;
+                if (isDone(info)) return new(info);
+
+                if (info.OnDiskBytes != lastOnDisk)
+                {
+                    if (lastOnDisk != long.MinValue)
+                    {
+                        monitor?.ReportProgress();
+                        directAttempts = 0; // progress again: the sync app is working
+                        directError = null;
+                    }
+                    lastOnDisk = info.OnDiskBytes;
+                    sinceChange.Restart();
+                }
+
+                onTick(info, direct is not null || directError is not null);
+            }
+            else if (sinceGoodRead.Elapsed >= options.TransientErrorTolerance)
+            {
+                return new(lastInfo, lastReadError);
+            }
+
+            if (direct is { IsCompleted: true })
+            {
+                if (direct.IsFaulted)
+                {
+                    Exception error = direct.Exception!.GetBaseException();
+                    if (error is SkipException skip) return new(lastInfo, SkipReason: skip.Message);
+                    directError = error;
+                    sinceDirectError.Restart();
+                }
+                direct = null;
+            }
+
+            if (directError is not null && directAttempts >= maxAttempts && sinceDirectError.Elapsed >= grace)
+                return new(lastInfo, directError.Message);
+
+            if (elapsed.Elapsed >= deadline)
+            {
+                string last = directError is null ? "" : $" Last error: {directError.Message}";
+                return new(lastInfo, $"Timed out after {Format(options.StepTimeout)} waiting to {step}.{last}");
+            }
+
+            // Direct attempts are spaced at least two grace periods apart, so the sync app gets a chance in between.
+            bool mayStartDirect = options.ForceIfProviderStalls && direct is null && info is not null
+                && directAttempts < maxAttempts && (directAttempts == 0 || sinceDirectAttempt.Elapsed >= grace * 2);
+            if (mayStartDirect && IsStalled(sinceChange.Elapsed, grace, isDownload, monitor, options.QueuedStallFactor))
+            {
+                directAttempts++;
+                sinceDirectAttempt.Restart();
+                directError = null;
+                direct = Task.Factory.StartNew(directAction, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                // If we stop waiting (cancel/timeout) the attempt may fail later: observe it so it isn't unhandled.
+                _ = direct.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            if (delay < options.PollInterval)
+            {
+                delay = TimeSpan.FromTicks((long)(delay.Ticks * 1.5));
+                if (delay > options.PollInterval) delay = options.PollInterval;
+            }
+        }
+    }
+
+    private static bool IsStalled(TimeSpan sinceChange, TimeSpan grace, bool isDownload, RunMonitor? monitor, int queuedFactor)
+    {
+        if (sinceChange < grace) return false;
+        if (!isDownload || monitor is null) return true;
+        // Other files are downloading: this one may just be waiting its turn in the sync app.
+        return monitor.SinceProgress >= grace || sinceChange >= grace * queuedFactor;
+    }
+
+    private CloudFileInfo? TryRead(string path, ref string? error)
+    {
+        try
+        {
+            CloudFileInfo info = api.GetInfo(path);
+            if (info.Exists) return info;
+            error = "The file disappeared while waiting.";
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return null;
         }
     }
 
@@ -158,92 +384,6 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
 
         /// <summary>Frees the slot; safe to call more than once.</summary>
         public void Dispose() => Interlocked.Exchange(ref _semaphore, null)?.Release();
-    }
-
-    private FileResult Fail(string path, string message, CloudFileInfo? info, bool repin)
-    {
-        message = EndSentence(message);
-        if (repin && TryPin(path)) message += " The file was set back to “Always keep on this device”.";
-        return new(FileStage.Failed, message, info);
-    }
-
-    private bool TryPin(string path)
-    {
-        try
-        {
-            api.SetPinState(path, CloudPinState.Pinned);
-            return true;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// Polls the file until <paramref name="isDone"/>. If its local size hasn't changed for the grace period, runs
-    /// <paramref name="directAction"/> once in the background. A failed direct attempt gets one more grace period
-    /// (the sync app may still finish) before its error is returned.
-    /// </summary>
-    private async Task<(CloudFileInfo? Info, string? Error)> WaitForAsync(
-        string path,
-        Func<CloudFileInfo, bool> isDone,
-        Action directAction,
-        Action<CloudFileInfo, bool> onTick,
-        string step,
-        ProcessingOptions options,
-        CancellationToken cancellationToken)
-    {
-        var elapsed = Stopwatch.StartNew();
-        var sinceChange = Stopwatch.StartNew();
-        long lastOnDisk = long.MinValue;
-        Task? direct = null;
-        Exception? directError = null;
-        TimeSpan directErrorAt = TimeSpan.Zero;
-
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            CloudFileInfo info = api.GetInfo(path);
-            if (!info.Exists) return (info, "The file disappeared while waiting.");
-            if (isDone(info)) return (info, null);
-
-            if (info.OnDiskBytes != lastOnDisk)
-            {
-                lastOnDisk = info.OnDiskBytes;
-                sinceChange.Restart();
-            }
-
-            if (direct is { IsFaulted: true } && directError is null)
-            {
-                directError = direct.Exception!.GetBaseException();
-                directErrorAt = elapsed.Elapsed;
-            }
-
-            onTick(info, direct is not null);
-
-            if (directError is not null && elapsed.Elapsed - directErrorAt >= options.ProviderGracePeriod)
-                return (info, directError.Message);
-
-            if (elapsed.Elapsed >= options.StepTimeout)
-            {
-                string last = directError is null ? "" : $" Last error: {directError.Message}";
-                return (info, $"Timed out after {Format(options.StepTimeout)} waiting to {step}.{last}");
-            }
-
-            if (direct is null && options.ForceIfProviderStalls && sinceChange.Elapsed >= options.ProviderGracePeriod)
-            {
-                direct = Task.Factory.StartNew(directAction, CancellationToken.None,
-                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                // If we stop waiting (cancel/timeout) the attempt may fail later: observe it so it isn't unhandled.
-                _ = direct.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-            }
-
-            await Task.Delay(options.PollInterval, cancellationToken).ConfigureAwait(false);
-        }
     }
 
     private static string EndSentence(string text)

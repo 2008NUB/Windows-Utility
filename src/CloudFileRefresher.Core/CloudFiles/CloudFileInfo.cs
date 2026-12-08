@@ -129,4 +129,23 @@ public sealed record SyncRootInfo(string ProviderName, string ProviderVersion, u
 {
     public string DisplayName =>
         string.IsNullOrWhiteSpace(ProviderVersion) ? ProviderName : $"{ProviderName} {ProviderVersion}";
+
+    // CF_SYNC_PROVIDER_STATUS values a sync app reports when it can't work.
+    private const uint ConnectivityLost = 0x40;
+    private const uint Terminated = 0xFFFFFFFE;
+    private const uint Error = 0xFFFFFFFF;
+
+    /// <summary>
+    /// The sync app itself reports that it lost its connection, stopped or hit an error. Many sync apps never report
+    /// a status at all (0, "disconnected"), so 0 is not treated as offline.
+    /// </summary>
+    public bool ReportsProblem => ProviderStatus is ConnectivityLost or Terminated or Error;
+
+    public string StatusText => ProviderStatus switch
+    {
+        ConnectivityLost => "lost its connection",
+        Terminated => "stopped",
+        Error => "reported an error",
+        _ => $"status 0x{ProviderStatus:X}",
+    };
 }

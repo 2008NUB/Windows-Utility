@@ -57,7 +57,7 @@ Your settings are saved per Windows user in `%APPDATA%\CloudFileRefresher\settin
 | At a time – download | How many files download at once (1–16, default 4). Each is a full copy of the file: lower it on a slow connection, or if files often need to be forced through or time out. A freed-up file waits, online-only, for a download slot. |
 | Time limit per step | Give up on a file if freeing up space or downloading takes longer than this (default 30 min). |
 | Wait for each fresh download to finish | Untick to set "Always keep on this device" and move on. Desktop Connector then downloads in the background. |
-| If no response within N s, do it directly | Desktop Connector normally does the work, just as when you use Explorer's right-click menu. If it makes no progress for N seconds (default 30), the app asks Windows to free up space or download directly. |
+| If no response within N s, do it directly | Desktop Connector normally does the work, just as when you use Explorer's right-click menu. If a download makes no progress for N seconds (default 30), the app asks Windows to download it directly, up to 3 times. While other files are still downloading, a file is given 4 times as long, because it may just be queued in Desktop Connector. Freeing up space is forced after at most 5 seconds, since it moves no data. |
 
 ### Safety
 
@@ -66,6 +66,13 @@ Your settings are saved per Windows user in `%APPDATA%\CloudFileRefresher\settin
   up space for such files anyway.
 * Files that are **open in another program** (for example Revit) are skipped. Close them and retry.
 * If a refresh is canceled or fails half-way, the file is set back to *Always keep on this device*.
+* Before freeing up space **by force**, the file is checked again. If it was opened or changed in the meantime, or
+  its upload can't be confirmed, it is skipped.
+* **If Desktop Connector stops working**, no new files are started after 3 failed in a row. They show "Not started";
+  check Desktop Connector, then use *Tick problems* and Start. Before a run, the app also warns if Desktop Connector
+  reports that it lost its connection or stopped.
+* Brief errors while checking a file (for example while Desktop Connector restarts) are ignored for 10 seconds.
+* The PC is kept awake during a run. Time spent asleep anyway doesn't count towards the time limits.
 * Files outside a cloud-synced folder are skipped ("Not a cloud file").
 * A file named like `Name.2024.rvt` matches Revit's backup pattern. Untick *Skip Revit backups* if you need such files.
 

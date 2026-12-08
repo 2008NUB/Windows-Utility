@@ -12,6 +12,7 @@ public class CloudFileProcessorTests
     {
         PollInterval = TimeSpan.FromMilliseconds(5),
         ProviderGracePeriod = TimeSpan.FromMilliseconds(80),
+        FreeUpGracePeriod = TimeSpan.FromMilliseconds(80),
         StepTimeout = TimeSpan.FromSeconds(5),
     };
 
@@ -198,6 +199,130 @@ public class CloudFileProcessorTests
         Assert.Equal(FileStage.Failed, result.Stage);
         Assert.Contains("unsuccessful", result.Message);
         Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Equal(Fast.DirectDownloadAttempts, _api.Calls.Count(c => c == "Hydrate")); // retried before giving up
+    }
+
+    [Fact]
+    public async Task SyncAppStoppedWorking_NoNewFilesAreStarted()
+    {
+        var monitor = new RunMonitor { FailureLimit = 2 };
+        var options = Fast with { Monitor = monitor };
+        var processor = new CloudFileProcessor(_api);
+        for (int i = 0; i < 2; i++)
+            _api.Add($@"C:\DC\Bad{i}.rvt", f => { f.ProviderHandlesPin = false; f.HydrateError = new IOException("Provider offline."); });
+        var good = _api.Add(@"C:\DC\Good.rvt");
+
+        Assert.Equal(FileStage.Failed, (await processor.ProcessAsync(@"C:\DC\Bad0.rvt", options)).Stage);
+        Assert.Equal(FileStage.Failed, (await processor.ProcessAsync(@"C:\DC\Bad1.rvt", options)).Stage);
+        Assert.True(monitor.Tripped);
+        int callsBefore = _api.Calls.Count;
+
+        var result = await processor.ProcessAsync(@"C:\DC\Good.rvt", options);
+
+        Assert.Equal(FileStage.Canceled, result.Stage);
+        Assert.Contains("Not started", result.Message);
+        Assert.Equal(callsBefore, _api.Calls.Count); // the file wasn't touched
+        Assert.True(good.OnDisk > 0);
+    }
+
+    [Fact]
+    public async Task SuccessfulStep_ResetsFailureCount()
+    {
+        var monitor = new RunMonitor { FailureLimit = 2 };
+        monitor.ReportStepFailed();
+        _api.Add(FilePath);
+
+        var result = await Run(Fast with { Monitor = monitor });
+
+        Assert.Equal(FileStage.Done, result.Stage);
+        Assert.Equal(0, monitor.FailuresInARow);
+    }
+
+    [Fact]
+    public async Task DownloadQueuedBehindOthers_IsNotForcedWhileTheRunMakesProgress()
+    {
+        _api.Add(FilePath, f => f.ProviderHandlesPin = false);
+        var monitor = new RunMonitor();
+        var options = Fast with { Monitor = monitor, ProviderGracePeriod = TimeSpan.FromMilliseconds(100), QueuedStallFactor = 50 };
+        using var othersDownloading = new CancellationTokenSource();
+        var others = Task.Run(async () =>
+        {
+            while (!othersDownloading.IsCancellationRequested)
+            {
+                monitor.ReportProgress(); // other files keep making progress
+                await Task.Delay(10);
+            }
+        });
+
+        var run = Run(options);
+        await Task.Delay(600); // six grace periods
+        Assert.DoesNotContain("Hydrate", _api.Calls);
+
+        othersDownloading.Cancel();
+        await others;
+        var result = await run;
+
+        Assert.Equal(FileStage.Done, result.Stage);
+        Assert.Contains("Hydrate", _api.Calls); // forced once the whole run stopped making progress
+    }
+
+    [Fact]
+    public async Task BriefReadErrors_AreTolerated()
+    {
+        var file = _api.Add(FilePath);
+        var run = Run();
+        await WaitUntil(() => _api.Calls.Contains("Pin:Unpinned"));
+        file.ReadErrors = 5;
+
+        var result = await run;
+
+        Assert.Equal(FileStage.Done, result.Stage);
+    }
+
+    [Fact]
+    public async Task LastingReadErrors_FailAndSetFileBack()
+    {
+        var file = _api.Add(FilePath, f => f.ProviderHandlesUnpin = false);
+        var run = Run(Fast with { TransientErrorTolerance = TimeSpan.FromMilliseconds(100), ForceIfProviderStalls = false });
+        await WaitUntil(() => _api.Calls.Contains("Pin:Unpinned"));
+        file.ReadErrors = int.MaxValue;
+
+        var result = await run;
+        file.ReadErrors = 0;
+
+        Assert.Equal(FileStage.Failed, result.Stage);
+        Assert.Contains("not running", result.Message);
+        Assert.Equal(CloudPinState.Pinned, file.Pin);
+    }
+
+    [Fact]
+    public async Task FileOpenedWhileWaiting_IsNotFreedUpByForce()
+    {
+        var file = _api.Add(FilePath, f => f.ProviderHandlesUnpin = false);
+        var run = Run(Fast with { FreeUpGracePeriod = TimeSpan.FromMilliseconds(300) });
+        await WaitUntil(() => _api.Calls.Contains("Pin:Unpinned"));
+        file.InUse = true; // opened in Revit before the direct free-up
+
+        var result = await run;
+
+        Assert.Equal(FileStage.Skipped, result.Stage);
+        Assert.Contains("Open in another program", result.Message);
+        Assert.DoesNotContain("Dehydrate", _api.Calls);
+        Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Equal(file.Size, file.OnDisk);
+    }
+
+    [Fact]
+    public async Task StuckPinnedDownload_IsRequestedAgain()
+    {
+        var file = _api.Add(FilePath, f => { f.Pin = CloudPinState.Pinned; f.OnDisk = 0; f.ProviderHandlesPin = false; });
+        // The fake sync app only reacts to a change of pin state, like a real one that missed the first request.
+        var result = await Run(Fast with { Mode = ProcessingMode.KeepOnDeviceOnly, ForceIfProviderStalls = false,
+                                           StepTimeout = TimeSpan.FromMilliseconds(300) });
+
+        Assert.Equal(["Pin:Unspecified", "Pin:Pinned"], _api.Calls);
+        Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Equal(FileStage.Failed, result.Stage); // fake never downloads; only the requests matter here
     }
 
     [Fact]
