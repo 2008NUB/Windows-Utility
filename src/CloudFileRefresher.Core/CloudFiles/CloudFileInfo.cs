@@ -20,6 +20,29 @@ public enum CloudInSyncState
     InSync = 1,
 }
 
+/// <summary>Where a file's data is, as shown by Explorer's Status column.</summary>
+public enum CloudState
+{
+    OnDevice,
+    AlwaysOnDevice,
+    PartlyOnDevice,
+    OnlineOnly,
+}
+
+public static class CloudStates
+{
+    public static readonly IReadOnlyList<CloudState> All =
+        [CloudState.OnDevice, CloudState.AlwaysOnDevice, CloudState.PartlyOnDevice, CloudState.OnlineOnly];
+
+    public static string ToText(this CloudState state) => state switch
+    {
+        CloudState.AlwaysOnDevice => "Always on this device",
+        CloudState.PartlyOnDevice => "Partly on this device",
+        CloudState.OnlineOnly => "Online-only",
+        _ => "On this device",
+    };
+}
+
 /// <summary>File attribute bits used by the Windows Cloud Files API (Files On-Demand).</summary>
 public static class CloudAttributes
 {
@@ -33,13 +56,17 @@ public static class CloudAttributes
     public static bool IsNotFullyLocal(FileAttributes attributes) =>
         (attributes & (RecallOnDataAccess | RecallOnOpen | Offline)) != 0;
 
-    /// <summary>A short, user-facing description of the state, based on attributes only (no disk access).</summary>
-    public static string Describe(FileAttributes attributes)
+    /// <summary>
+    /// The state from attributes alone (no disk access). Attributes can't tell a partly downloaded file
+    /// from an online-only one, so both come back as <see cref="CloudState.OnlineOnly"/>.
+    /// </summary>
+    public static CloudState Classify(FileAttributes attributes)
     {
-        if (IsNotFullyLocal(attributes)) return "Online-only";
-        if ((attributes & Pinned) != 0) return "Always on this device";
-        return "On this device";
+        if (IsNotFullyLocal(attributes)) return CloudState.OnlineOnly;
+        return (attributes & Pinned) != 0 ? CloudState.AlwaysOnDevice : CloudState.OnDevice;
     }
+
+    public static string Describe(FileAttributes attributes) => Classify(attributes).ToText();
 }
 
 /// <summary>A snapshot of a file's cloud (placeholder) state.</summary>
@@ -72,15 +99,25 @@ public sealed record CloudFileInfo
     public double? LocalPercent =>
         FileSize > 0 && OnDiskBytes >= 0 ? Math.Clamp(OnDiskBytes * 100.0 / FileSize, 0, 100) : null;
 
+    public CloudState State
+    {
+        get
+        {
+            if (!IsPlaceholder) return CloudState.OnDevice;
+            if (IsOnlineOnly) return CloudState.OnlineOnly;
+            if (IsFullyLocal) return PinState == CloudPinState.Pinned ? CloudState.AlwaysOnDevice : CloudState.OnDevice;
+            return CloudState.PartlyOnDevice;
+        }
+    }
+
     public string StateText
     {
         get
         {
             if (!Exists) return "Missing";
             if (!IsPlaceholder) return "Not a cloud file";
-            if (IsOnlineOnly) return "Online-only";
-            if (IsFullyLocal) return PinState == CloudPinState.Pinned ? "Always on this device" : "On this device";
-            return LocalPercent is double p ? $"Partly on this device ({p:0}%)" : "Partly on this device";
+            if (State == CloudState.PartlyOnDevice && LocalPercent is double p) return $"Partly on this device ({p:0}%)";
+            return State.ToText();
         }
     }
 

@@ -17,6 +17,17 @@ Several files are processed at the same time. Each file shows its own status and
 
 Run it as yourself, **not** "as administrator". Your cloud files belong to your own Windows session.
 
+### Sharing it with a team from a server
+
+Copy `CloudFileRefresher.exe` to a shared folder, for example `\\server\Tools\CloudFileRefresher\`. Everyone can
+run it from there or copy it to their own PC.
+
+* Each person's settings and logs are kept in their own profile, so people don't overwrite each other's settings.
+* It always works on the files of the person running it: their own Desktop Connector folder on their own PC.
+  Run it on each person's PC, not on the server.
+* Windows may warn the first time it's run from the network because the exe isn't signed. Choose **Run anyway**, or
+  ask IT to allow it.
+
 ## Using it
 
 1. **Folder to search:** pick your Desktop Connector folder or a single project inside it, for example
@@ -40,6 +51,7 @@ Your settings are saved per Windows user in `%APPDATA%\CloudFileRefresher\settin
 | Option | What it does |
 | --- | --- |
 | Refresh / Free up space only / Always keep on this device only | Refresh does both steps (the fix). The other two do one step. |
+| Only files that are… | Cloud states to list and process: On this device, Always on this device, Partly on this device, Online-only. By default only files with a local copy are listed; tick Online-only to include files that are already cloud-only. Scan again after changing these. |
 | Files at a time | How many files are processed in parallel (1–16, default 4). |
 | Time limit per step | Give up on a file if freeing up space or downloading takes longer than this (default 30 min). |
 | Wait for each fresh download to finish | Untick to set "Always keep on this device" and move on. Desktop Connector then downloads in the background. |

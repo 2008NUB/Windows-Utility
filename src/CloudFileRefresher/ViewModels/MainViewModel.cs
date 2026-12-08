@@ -26,6 +26,10 @@ public sealed class MainViewModel : ObservableObject
     private string _excludeFolders = "";
     private string _excludeNames = "";
     private ProcessingMode _mode;
+    private bool _includeOnDevice;
+    private bool _includeAlwaysOnDevice;
+    private bool _includePartlyOnDevice;
+    private bool _includeOnlineOnly;
     private int _maxParallel;
     private bool _waitForDownload;
     private bool _forceIfProviderStalls;
@@ -94,6 +98,20 @@ public sealed class MainViewModel : ObservableObject
     public string ExcludeFolders { get => _excludeFolders; set => SetProperty(ref _excludeFolders, value); }
     public string ExcludeNames { get => _excludeNames; set => SetProperty(ref _excludeNames, value); }
     public ProcessingMode Mode { get => _mode; set => SetProperty(ref _mode, value); }
+
+    public bool IncludeOnDevice { get => _includeOnDevice; set => SetStateFilter(ref _includeOnDevice, value); }
+    public bool IncludeAlwaysOnDevice { get => _includeAlwaysOnDevice; set => SetStateFilter(ref _includeAlwaysOnDevice, value); }
+    public bool IncludePartlyOnDevice { get => _includePartlyOnDevice; set => SetStateFilter(ref _includePartlyOnDevice, value); }
+    public bool IncludeOnlineOnly { get => _includeOnlineOnly; set => SetStateFilter(ref _includeOnlineOnly, value); }
+
+    /// <summary>The list was built with the old cloud-state choice, so it's cleared to avoid processing the wrong files.</summary>
+    private void SetStateFilter(ref bool field, bool value, [System.Runtime.CompilerServices.CallerMemberName] string? name = null)
+    {
+        if (!SetProperty(ref field, value, name) || IsBusy || Items.Count == 0) return;
+        Items = [];
+        OverallPercent = 0;
+        StatusText = "Cloud states changed – click Scan to list the matching files again.";
+    }
     public int MaxParallel { get => _maxParallel; set => SetProperty(ref _maxParallel, value); }
     public bool WaitForDownload { get => _waitForDownload; set => SetProperty(ref _waitForDownload, value); }
     public bool ForceIfProviderStalls { get => _forceIfProviderStalls; set => SetProperty(ref _forceIfProviderStalls, value); }
@@ -200,6 +218,11 @@ public sealed class MainViewModel : ObservableObject
             Dialogs.ShowWarning(root.Length == 0 ? "Choose a folder to search first." : $"Folder not found:\n{root}");
             return false;
         }
+        if (!(IncludeOnDevice || IncludeAlwaysOnDevice || IncludePartlyOnDevice || IncludeOnlineOnly))
+        {
+            Dialogs.ShowWarning("Tick at least one cloud state under Processing.");
+            return false;
+        }
 
         _rootFolder = root;
         OnPropertyChanged(nameof(RootFolder));
@@ -216,7 +239,8 @@ public sealed class MainViewModel : ObservableObject
             if (scanning) StatusText = $"Scanning… {p.FoldersSearched:N0} folders searched, {p.MatchingFiles:N0} matching files";
         });
 
-        var (result, provider) = await Task.Run(() => (FileScanner.Scan(root, filter, progress, ct), TryGetProvider(root)), ct);
+        var (result, provider) = await Task.Run(
+            () => (FileScanner.Scan(root, filter, progress, ct, ClassifyCloudState), TryGetProvider(root)), ct);
         scanning = false;
 
         // FileItems must be created on the UI thread (they capture it for progress updates).
@@ -384,6 +408,21 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>Attributes can't tell partly downloaded from online-only; the placeholder info can.</summary>
+    private CloudState ClassifyCloudState(ScannedFile file)
+    {
+        if (file.State != CloudState.OnlineOnly) return file.State;
+        try
+        {
+            CloudFileInfo info = _api.GetInfo(file.FullPath);
+            return info.Exists && info.IsPlaceholder ? info.State : file.State;
+        }
+        catch (Exception)
+        {
+            return file.State;
+        }
+    }
+
     private static string DescribeProvider(SyncRootInfo? provider) => provider is null
         ? "⚠ This folder isn't managed by a cloud sync app (Files On-Demand), so there's nothing to free up or re-download here."
         : $"Synced by: {provider.DisplayName}";
@@ -393,6 +432,7 @@ public sealed class MainViewModel : ObservableObject
         string text = $"Found {r.Files.Count:N0} matching file(s) in {r.FoldersSearched:N0} folder(s)";
         if (r.SkippedBackups > 0) text += $" · skipped {r.SkippedBackups:N0} Revit backup(s)";
         if (r.SkippedByName > 0) text += $" · {r.SkippedByName:N0} excluded by name";
+        if (r.SkippedByCloudState > 0) text += $" · {r.SkippedByCloudState:N0} hidden by cloud state";
         if (r.SkippedFolders > 0) text += $" · {r.SkippedFolders:N0} excluded folder(s)";
         return text + ". Untick any you want to leave alone, then click Start.";
     }
@@ -416,6 +456,10 @@ public sealed class MainViewModel : ObservableObject
         ExcludeFolders = s.ExcludeFolders;
         ExcludeNames = s.ExcludeNames;
         Mode = s.Mode;
+        IncludeOnDevice = s.IncludeOnDevice;
+        IncludeAlwaysOnDevice = s.IncludeAlwaysOnDevice;
+        IncludePartlyOnDevice = s.IncludePartlyOnDevice;
+        IncludeOnlineOnly = s.IncludeOnlineOnly;
         MaxParallel = s.MaxParallel;
         WaitForDownload = s.WaitForDownload;
         ForceIfProviderStalls = s.ForceIfProviderStalls;
@@ -432,6 +476,10 @@ public sealed class MainViewModel : ObservableObject
         ExcludeFolders = ExcludeFolders,
         ExcludeNames = ExcludeNames,
         Mode = Mode,
+        IncludeOnDevice = IncludeOnDevice,
+        IncludeAlwaysOnDevice = IncludeAlwaysOnDevice,
+        IncludePartlyOnDevice = IncludePartlyOnDevice,
+        IncludeOnlineOnly = IncludeOnlineOnly,
         MaxParallel = MaxParallel,
         WaitForDownload = WaitForDownload,
         ForceIfProviderStalls = ForceIfProviderStalls,

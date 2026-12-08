@@ -21,7 +21,7 @@ public sealed class FileItem : ObservableObject, IProgress<FileProgress>
         Name = file.Name;
         Folder = file.RelativeFolder;
         Size = file.Length;
-        _cloudState = CloudAttributes.Describe(file.Attributes);
+        _cloudState = file.State.ToText();
     }
 
     public string FullPath { get; }

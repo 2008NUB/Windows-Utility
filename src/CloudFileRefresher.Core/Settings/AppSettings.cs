@@ -39,6 +39,22 @@ public sealed class AppSettings
 
     public ProcessingMode Mode { get; set; } = ProcessingMode.Refresh;
 
+    // Cloud states to list and process. Default: files that are (at least partly) stored locally.
+    public bool IncludeOnDevice { get; set; } = true;
+    public bool IncludeAlwaysOnDevice { get; set; } = true;
+    public bool IncludePartlyOnDevice { get; set; } = true;
+    public bool IncludeOnlineOnly { get; set; }
+
+    public IReadOnlySet<CloudFiles.CloudState> IncludedCloudStates()
+    {
+        var states = new HashSet<CloudFiles.CloudState>();
+        if (IncludeOnDevice) states.Add(CloudFiles.CloudState.OnDevice);
+        if (IncludeAlwaysOnDevice) states.Add(CloudFiles.CloudState.AlwaysOnDevice);
+        if (IncludePartlyOnDevice) states.Add(CloudFiles.CloudState.PartlyOnDevice);
+        if (IncludeOnlineOnly) states.Add(CloudFiles.CloudState.OnlineOnly);
+        return states;
+    }
+
     /// <summary>How many files are processed at the same time.</summary>
     public int MaxParallel { get; set; } = 4;
 
