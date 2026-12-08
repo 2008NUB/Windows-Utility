@@ -1,0 +1,73 @@
+namespace CloudFileRefresher.Core.Settings;
+
+public enum ProcessingMode
+{
+    /// <summary>Free up space, wait until the file is online-only, then Always keep on this device (fresh download).</summary>
+    Refresh,
+    FreeUpSpaceOnly,
+    KeepOnDeviceOnly,
+}
+
+/// <summary>Everything the user can set in the window. Saved per Windows user.</summary>
+public sealed class AppSettings
+{
+    public string RootFolder { get; set; } = "";
+
+    /// <summary>File types to include, e.g. ".rvt; .rfa". "*" or empty means any type.</summary>
+    public string FileTypes { get; set; } = ".rvt";
+
+    /// <summary>Optional name terms separated by ';'. Plain text = "contains"; * and ? wildcards supported.</summary>
+    public string NameFilter { get; set; } = "";
+
+    /// <summary>Skip Revit backups such as Model.0001.rvt.</summary>
+    public bool ExcludeRevitBackups { get; set; } = true;
+
+    /// <summary>Folder names (or wildcards) not to search, separated by ';'.</summary>
+    public string ExcludeFolders { get; set; } = "*_backup; Revit_temp";
+
+    /// <summary>File name terms to skip, separated by ';'. Plain text = "contains"; wildcards supported.</summary>
+    public string ExcludeNames { get; set; } = "";
+
+    public ProcessingMode Mode { get; set; } = ProcessingMode.Refresh;
+
+    /// <summary>How many files are processed at the same time.</summary>
+    public int MaxParallel { get; set; } = 4;
+
+    /// <summary>Wait for each re-download to finish (shows download progress).</summary>
+    public bool WaitForDownload { get; set; } = true;
+
+    /// <summary>If the sync app doesn't act within <see cref="ProviderGraceSeconds"/>, ask Windows to do it directly.</summary>
+    public bool ForceIfProviderStalls { get; set; } = true;
+
+    public int ProviderGraceSeconds { get; set; } = 30;
+
+    /// <summary>Per-step time limit for a single file.</summary>
+    public int TimeoutMinutes { get; set; } = 30;
+
+    public const int MaxParallelLimit = 16;
+
+    /// <summary>Clamps numbers into sensible ranges and fills in a default root folder.</summary>
+    public AppSettings Normalize()
+    {
+        RootFolder = (RootFolder ?? "").Trim().Trim('"');
+        if (RootFolder.Length == 0) RootFolder = SuggestRootFolder();
+        FileTypes ??= "";
+        NameFilter ??= "";
+        ExcludeFolders ??= "";
+        ExcludeNames ??= "";
+        if (!Enum.IsDefined(Mode)) Mode = ProcessingMode.Refresh;
+        MaxParallel = Math.Clamp(MaxParallel, 1, MaxParallelLimit);
+        ProviderGraceSeconds = Math.Clamp(ProviderGraceSeconds, 5, 600);
+        TimeoutMinutes = Math.Clamp(TimeoutMinutes, 1, 24 * 60);
+        return this;
+    }
+
+    /// <summary>Autodesk Desktop Connector's default workspace (%USERPROFILE%\DC) if it exists.</summary>
+    public static string SuggestRootFolder()
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(profile)) return "";
+        string dc = Path.Combine(profile, "DC");
+        return Directory.Exists(dc) ? dc : "";
+    }
+}

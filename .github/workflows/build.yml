@@ -1,0 +1,63 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test tests/CloudFileRefresher.Tests -c Release
+
+      - name: Publish single-file exe (no .NET install needed)
+        run: >
+          dotnet publish src/CloudFileRefresher/CloudFileRefresher.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true -o publish
+
+      - name: Smoke test (start the app, scan a sample folder, save a screenshot)
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $sample = Join-Path $env:RUNNER_TEMP 'sample'
+          New-Item -ItemType Directory -Force "$sample\Project A\Model_backup", "$sample\Project B\Revit_temp" | Out-Null
+          foreach ($f in 'Project A\Tower.rvt', 'Project A\Tower.0001.rvt', 'Project A\Model_backup\Old.rvt',
+                         'Project B\Podium.rvt', 'Project B\Revit_temp\Temp.rvt', 'Project B\Door.rfa') {
+            Set-Content -Path (Join-Path $sample $f) -Value 'sample'
+          }
+          New-Item -ItemType Directory -Force smoke | Out-Null
+          $shot = Join-Path (Resolve-Path smoke) 'screenshot.png'
+          $p = Start-Process -FilePath publish\CloudFileRefresher.exe -ArgumentList '--smoke-test', "`"$shot`"", "`"$sample`"" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'The app did not exit in time.' }
+          if ($p.ExitCode -ne 0) {
+            Get-Content (Join-Path (Resolve-Path smoke) 'screenshot.error.txt') -ErrorAction SilentlyContinue
+            throw "Smoke test failed with exit code $($p.ExitCode)."
+          }
+          if (-not (Test-Path $shot)) { throw 'No screenshot was saved.' }
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: CloudFileRefresher-win-x64
+          path: publish/CloudFileRefresher.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: smoke-test-screenshot
+          path: smoke/
+          if-no-files-found: ignore

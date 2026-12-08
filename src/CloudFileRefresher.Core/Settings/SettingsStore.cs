@@ -1,0 +1,52 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace CloudFileRefresher.Core.Settings;
+
+/// <summary>Loads and saves <see cref="AppSettings"/> as JSON in the user's own AppData folder.</summary>
+public sealed class SettingsStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public SettingsStore(string? filePath = null) => FilePath = filePath ?? DefaultFilePath;
+
+    /// <summary>%APPDATA%\CloudFileRefresher\settings.json (per Windows user).</summary>
+    public static string DefaultFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CloudFileRefresher", "settings.json");
+
+    public string FilePath { get; }
+
+    /// <summary>Returns the saved settings, or defaults if there are none or the file can't be read.</summary>
+    public AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+            {
+                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOptions);
+                if (loaded is not null) return loaded.Normalize();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Corrupt or unreadable settings: fall back to defaults.
+        }
+
+        return new AppSettings().Normalize();
+    }
+
+    public void Save(AppSettings settings)
+    {
+        string? folder = Path.GetDirectoryName(FilePath);
+        if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+
+        // Write to a temp file first so a crash can't leave a half-written settings file.
+        string temp = FilePath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(settings, JsonOptions));
+        File.Move(temp, FilePath, overwrite: true);
+    }
+}

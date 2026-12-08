@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <!-- Lets the project build on non-Windows machines too (e.g. CI); it only runs on Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>CloudFileRefresher</AssemblyName>
+    <RootNamespace>CloudFileRefresher</RootNamespace>
+    <AssemblyTitle>Cloud File Refresher</AssemblyTitle>
+    <Description>Frees up space and re-downloads Revit files synced by Autodesk Desktop Connector (Forma).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CloudFileRefresher.Core\CloudFileRefresher.Core.csproj" />
+  </ItemGroup>
+
+</Project>

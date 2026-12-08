@@ -1,0 +1,136 @@
+using CloudFileRefresher.Core.Processing;
+using CloudFileRefresher.Core.Scanning;
+using CloudFileRefresher.Core.Settings;
+
+namespace CloudFileRefresher.Tests;
+
+public sealed class ScannerAndSettingsTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cfr-tests-" + Guid.NewGuid().ToString("N"));
+
+    public ScannerAndSettingsTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    private void Touch(string relativePath, int bytes = 10)
+    {
+        string full = Path.Combine(_root, relativePath.Replace('\\', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllBytes(full, new byte[bytes]);
+    }
+
+    [Fact]
+    public void Scan_FindsMatchingFilesInAllSubfolders_WithExclusions()
+    {
+        Touch(@"A\Model.rvt", 100);
+        Touch(@"A\Model.0001.rvt");
+        Touch(@"A\Model.0002.rvt");
+        Touch(@"A\Central_backup\Central.rvt");
+        Touch(@"B\Revit_temp\Temp.rvt");
+        Touch(@"B\Door.rfa");
+        Touch(@"B\Notes.txt");
+        Touch(@"C\D\E\Deep.RVT");
+        Touch(@"Top.rvt");
+
+        var filter = FileFilter.FromSettings(new AppSettings());
+        var result = FileScanner.Scan(_root, filter);
+
+        string[] relative = result.Files.Select(f => Path.GetRelativePath(_root, f.FullPath).Replace('\\', '/')).ToArray();
+        Assert.Equal(["A/Model.rvt", "C/D/E/Deep.RVT", "Top.rvt"], relative);
+        Assert.Equal(2, result.SkippedBackups);
+        Assert.Equal(2, result.SkippedFolders);
+        Assert.Equal(100, result.Files[0].Length);
+        Assert.Equal("A", result.Files[0].RelativeFolder);
+        Assert.Equal("", result.Files[2].RelativeFolder);
+    }
+
+    [Fact]
+    public void Scan_MissingFolder_Throws() =>
+        Assert.Throws<DirectoryNotFoundException>(() =>
+            FileScanner.Scan(Path.Combine(_root, "nope"), FileFilter.FromSettings(new AppSettings())));
+
+    [Fact]
+    public void Scan_CanBeCanceled()
+    {
+        Touch(@"A\Model.rvt");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            FileScanner.Scan(_root, FileFilter.FromSettings(new AppSettings()), cancellationToken: cts.Token));
+    }
+
+    [Fact]
+    public void Settings_RoundTrip()
+    {
+        var store = new SettingsStore(Path.Combine(_root, "sub", "settings.json"));
+        var saved = new AppSettings
+        {
+            RootFolder = _root,
+            FileTypes = ".rvt; .rfa",
+            NameFilter = "Tower",
+            ExcludeRevitBackups = false,
+            ExcludeFolders = "Archive",
+            ExcludeNames = "_old",
+            Mode = ProcessingMode.FreeUpSpaceOnly,
+            MaxParallel = 6,
+            WaitForDownload = false,
+            ForceIfProviderStalls = false,
+            ProviderGraceSeconds = 45,
+            TimeoutMinutes = 12,
+        };
+
+        store.Save(saved);
+        var loaded = store.Load();
+
+        Assert.Equal(_root, loaded.RootFolder);
+        Assert.Equal(".rvt; .rfa", loaded.FileTypes);
+        Assert.Equal("Tower", loaded.NameFilter);
+        Assert.False(loaded.ExcludeRevitBackups);
+        Assert.Equal("Archive", loaded.ExcludeFolders);
+        Assert.Equal("_old", loaded.ExcludeNames);
+        Assert.Equal(ProcessingMode.FreeUpSpaceOnly, loaded.Mode);
+        Assert.Equal(6, loaded.MaxParallel);
+        Assert.False(loaded.WaitForDownload);
+        Assert.False(loaded.ForceIfProviderStalls);
+        Assert.Equal(45, loaded.ProviderGraceSeconds);
+        Assert.Equal(12, loaded.TimeoutMinutes);
+        Assert.Contains("\"FreeUpSpaceOnly\"", File.ReadAllText(store.FilePath)); // enums saved readably
+    }
+
+    [Fact]
+    public void Settings_CorruptFile_FallsBackToDefaults()
+    {
+        string path = Path.Combine(_root, "settings.json");
+        File.WriteAllText(path, "{ not json");
+
+        var loaded = new SettingsStore(path).Load();
+
+        Assert.Equal(".rvt", loaded.FileTypes);
+        Assert.True(loaded.ExcludeRevitBackups);
+    }
+
+    [Fact]
+    public void Settings_AreClampedToSafeRanges()
+    {
+        var s = new AppSettings { MaxParallel = 500, ProviderGraceSeconds = 0, TimeoutMinutes = -3 }.Normalize();
+
+        Assert.Equal(AppSettings.MaxParallelLimit, s.MaxParallel);
+        Assert.Equal(5, s.ProviderGraceSeconds);
+        Assert.Equal(1, s.TimeoutMinutes);
+    }
+
+    [Fact]
+    public void RunLog_WritesLines()
+    {
+        string path;
+        using (var log = RunLog.Create(Path.Combine(_root, "logs")))
+        {
+            log.Write("hello");
+            path = log.FilePath;
+        }
+        Assert.Contains("hello", File.ReadAllText(path));
+    }
+}
