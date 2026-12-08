@@ -24,6 +24,29 @@ public sealed class ScannerAndSettingsTests : IDisposable
     }
 
     [Fact]
+    public void Scan_SeveralWorkers_FindTheSameAsOne()
+    {
+        for (int a = 0; a < 6; a++)
+        for (int b = 0; b < 5; b++)
+        {
+            Touch($@"P{a}\S{b}\Model{a}{b}.rvt");
+            Touch($@"P{a}\S{b}\Model{a}{b}.0001.rvt");
+            Touch($@"P{a}\S{b}\Deep\Er\Family{a}{b}.rfa");
+            Touch($@"P{a}\S{b}\x_backup\Old.rvt");
+        }
+        var filter = FileFilter.FromSettings(new AppSettings());
+
+        var one = FileScanner.Scan(_root, filter, workers: 1);
+        var many = FileScanner.Scan(_root, filter, workers: 8);
+
+        Assert.Equal(60, one.Files.Count);
+        Assert.Equal(one.Files.Select(f => f.FullPath), many.Files.Select(f => f.FullPath)); // same files, same order
+        Assert.Equal(one.FoldersSearched, many.FoldersSearched);
+        Assert.Equal(30, many.SkippedBackups);
+        Assert.Equal(30, many.SkippedFolders);
+    }
+
+    [Fact]
     public void Scan_FindsMatchingFilesInAllSubfolders_WithExclusions()
     {
         Touch(@"A\Model.rvt", 100);

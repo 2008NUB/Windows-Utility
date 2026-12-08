@@ -312,7 +312,6 @@ public sealed class MainViewModel : ObservableObject
             Monitor = monitor,
         };
         var processor = new CloudFileProcessor(_api);
-        SynchronizationContext ui = SynchronizationContext.Current ?? new SynchronizationContext();
 
         foreach (FileItem file in files) file.Queue();
         _total = files.Count;
@@ -327,6 +326,16 @@ public sealed class MainViewModel : ObservableObject
         // A long run is unattended: keep the PC from going to sleep until it finishes.
         using var awake = KeepAwake.Start();
 
+        // The overall progress is refreshed a few times a second from the counters, not once per file, so a burst of
+        // quickly finished files doesn't flood the window with updates.
+        var progressTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        progressTimer.Tick += (_, _) =>
+        {
+            OverallPercent = _total == 0 ? 100 : Volatile.Read(ref _finished) * 100.0 / _total;
+            StatusText = ProgressText();
+        };
+        progressTimer.Start();
+
         try
         {
             await Parallel.ForEachAsync(files,
@@ -337,16 +346,15 @@ public sealed class MainViewModel : ObservableObject
                     item.Complete(result);
                     log?.Write($"{result.Stage,-8}  {item.FullPath}  |  {result.Message}");
                     Count(result.Stage);
-                    ui.Post(_ =>
-                    {
-                        OverallPercent = _total == 0 ? 100 : Volatile.Read(ref _finished) * 100.0 / _total;
-                        StatusText = ProgressText();
-                    }, null);
                 });
         }
         catch (OperationCanceledException)
         {
             // Files already running finished safely; the rest never started.
+        }
+        finally
+        {
+            progressTimer.Stop();
         }
 
         foreach (FileItem file in files.Where(f => f.Stage == FileStage.Queued))

@@ -14,6 +14,9 @@ public sealed class FileItem : ObservableObject, IProgress<FileProgress>
     private double _percent;
     private bool _isIndeterminate;
     private string _cloudState;
+    private readonly object _pendingGate = new();
+    private FileProgress? _pending;
+    private bool _updatePosted;
 
     public FileItem(ScannedFile file)
     {
@@ -61,7 +64,40 @@ public sealed class FileItem : ObservableObject, IProgress<FileProgress>
         IsIndeterminate = false;
     }
 
-    public void Report(FileProgress value) => OnUi(() =>
+    /// <summary>
+    /// Reports from the worker threads are merged: only the latest is shown, with at most one update per row waiting
+    /// on the UI thread. Thousands of quick files then don't flood the window with updates.
+    /// </summary>
+    public void Report(FileProgress value)
+    {
+        if (_ui is null || SynchronizationContext.Current == _ui)
+        {
+            Apply(value);
+            return;
+        }
+        lock (_pendingGate)
+        {
+            _pending = value;
+            if (_updatePosted) return;
+            _updatePosted = true;
+        }
+        _ui.Post(static state => ((FileItem)state!).ApplyPending(), this);
+    }
+
+    private void ApplyPending()
+    {
+        FileProgress value;
+        lock (_pendingGate)
+        {
+            _updatePosted = false;
+            if (_pending is not { } pending) return;
+            value = pending;
+            _pending = null;
+        }
+        Apply(value);
+    }
+
+    private void Apply(FileProgress value)
     {
         Stage = value.Stage;
         Message = value.Message;
@@ -74,10 +110,11 @@ public sealed class FileItem : ObservableObject, IProgress<FileProgress>
         {
             IsIndeterminate = value.Stage is FileStage.Checking or FileStage.FreeingUpSpace or FileStage.Downloading;
         }
-    });
+    }
 
     public void Complete(FileResult result) => OnUi(() =>
     {
+        lock (_pendingGate) _pending = null; // an older progress report must not overwrite the result
         Stage = result.Stage;
         Message = result.Message;
         IsIndeterminate = false;

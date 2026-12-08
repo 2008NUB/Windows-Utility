@@ -34,6 +34,9 @@ internal sealed class FakeCloudFileApi : ICloudFileApi
         /// <summary>The next this many state reads fail, like during a sync app restart.</summary>
         public int ReadErrors { get; set; }
 
+        /// <summary>If set, a direct download blocks until this is set, like a real one that lasts the whole download.</summary>
+        public ManualResetEventSlim? HydrateGate { get; set; }
+
         public Exception? DehydrateError { get; set; }
         public Exception? HydrateError { get; set; }
     }
@@ -113,9 +116,15 @@ internal sealed class FakeCloudFileApi : ICloudFileApi
 
     public void Hydrate(string path)
     {
+        ManualResetEventSlim? hydrateGate;
         lock (_gate)
         {
             _calls.Add("Hydrate");
+            hydrateGate = Files[path].HydrateGate;
+        }
+        hydrateGate?.Wait();
+        lock (_gate)
+        {
             var f = Files[path];
             if (f.HydrateError is { } error) throw error;
             f.OnDisk = f.Size;
