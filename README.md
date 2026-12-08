@@ -22,7 +22,7 @@ Run it as yourself, **not** "as administrator". Your cloud files belong to your 
 1. **Folder to search:** pick your Desktop Connector folder or a single project inside it, for example
    `C:\Users\you\DC\ACCDocs\Company\Project`. All subfolders are searched. The line under the box shows which sync
    app manages the folder.
-2. **Search:** file types (default `.rvt`; for example `.rvt; .rfa`) and, optionally, part of the file name.
+2. **Search:** file types (default `.rvt; .rfa`, i.e. Revit projects and families) and, optionally, part of the file name.
 3. **Exclusions:** Revit backups (`Model.0001.rvt`) are skipped by default. You can also skip folders (default
    `*_backup; Revit_temp`) and file names.
 4. Click **Scan** to list the files. Untick any you want to leave alone.

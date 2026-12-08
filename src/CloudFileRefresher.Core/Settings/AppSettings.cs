@@ -11,10 +11,19 @@ public enum ProcessingMode
 /// <summary>Everything the user can set in the window. Saved per Windows user.</summary>
 public sealed class AppSettings
 {
+    /// <summary>Revit projects and families.</summary>
+    public const string DefaultFileTypes = ".rvt; .rfa";
+
+    /// <summary>Version of the settings file format; see <see cref="SettingsStore.Load"/> for upgrades.</summary>
+    public const int CurrentSettingsVersion = 2;
+
+    /// <summary>Written by <see cref="SettingsStore.Save"/>; 0 for files saved before versioning was added.</summary>
+    public int SettingsVersion { get; set; }
+
     public string RootFolder { get; set; } = "";
 
     /// <summary>File types to include, e.g. ".rvt; .rfa". "*" or empty means any type.</summary>
-    public string FileTypes { get; set; } = ".rvt";
+    public string FileTypes { get; set; } = DefaultFileTypes;
 
     /// <summary>Optional name terms separated by ';'. Plain text = "contains"; * and ? wildcards supported.</summary>
     public string NameFilter { get; set; } = "";

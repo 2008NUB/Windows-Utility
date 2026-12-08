@@ -39,12 +39,12 @@ public sealed class ScannerAndSettingsTests : IDisposable
         var result = FileScanner.Scan(_root, filter);
 
         string[] relative = result.Files.Select(f => Path.GetRelativePath(_root, f.FullPath).Replace('\\', '/')).ToArray();
-        Assert.Equal(["A/Model.rvt", "C/D/E/Deep.RVT", "Top.rvt"], relative);
+        Assert.Equal(["A/Model.rvt", "B/Door.rfa", "C/D/E/Deep.RVT", "Top.rvt"], relative);
         Assert.Equal(2, result.SkippedBackups);
         Assert.Equal(2, result.SkippedFolders);
         Assert.Equal(100, result.Files[0].Length);
         Assert.Equal("A", result.Files[0].RelativeFolder);
-        Assert.Equal("", result.Files[2].RelativeFolder);
+        Assert.Equal("", result.Files[3].RelativeFolder);
     }
 
     [Fact]
@@ -108,8 +108,41 @@ public sealed class ScannerAndSettingsTests : IDisposable
 
         var loaded = new SettingsStore(path).Load();
 
-        Assert.Equal(".rvt", loaded.FileTypes);
+        Assert.Equal(".rvt; .rfa", loaded.FileTypes);
         Assert.True(loaded.ExcludeRevitBackups);
+    }
+
+    [Fact]
+    public void Settings_DefaultsIncludeProjectsAndFamilies()
+    {
+        var filter = FileFilter.FromSettings(new AppSettings());
+        Assert.Equal([".rvt", ".rfa"], filter.Extensions);
+    }
+
+    [Theory]
+    [InlineData(".rvt", ".rvt; .rfa")]          // untouched old default: families added
+    [InlineData(" .RVT ", ".rvt; .rfa")]
+    [InlineData(".rvt; .rte", ".rvt; .rte")]    // user's own choice is kept
+    [InlineData("*", "*")]
+    public void Settings_FromVersion1_AddFamiliesToOldDefault(string savedTypes, string expected)
+    {
+        string path = Path.Combine(_root, "v1.json");
+        File.WriteAllText(path, $$"""{ "RootFolder": "", "FileTypes": "{{savedTypes}}", "MaxParallel": 3 }""");
+
+        var loaded = new SettingsStore(path).Load();
+
+        Assert.Equal(expected, loaded.FileTypes);
+        Assert.Equal(3, loaded.MaxParallel);
+        Assert.Equal(AppSettings.CurrentSettingsVersion, loaded.SettingsVersion);
+    }
+
+    [Fact]
+    public void Settings_ChoosingOnlyRvtNowIsRemembered()
+    {
+        var store = new SettingsStore(Path.Combine(_root, "v2.json"));
+        store.Save(new AppSettings { FileTypes = ".rvt" });
+
+        Assert.Equal(".rvt", store.Load().FileTypes);
     }
 
     [Fact]
