@@ -20,6 +20,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
     {
         var total = Stopwatch.StartNew();
         bool repinIfInterrupted = false;
+        bool pinned = false;
         try
         {
             progress?.Report(new(FileStage.Checking, "Checking…"));
@@ -54,7 +55,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                         : "Freeing up space – waiting for the sync app…")),
                     step: "free up space", options, cancellationToken).ConfigureAwait(false);
 
-                if (error is not null) return Fail(path, $"Couldn't free up space: {error}", freed, repinIfInterrupted);
+                if (error is not null) return Fail(path, error, freed, repinIfInterrupted);
                 info = freed!;
             }
 
@@ -68,6 +69,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             progress?.Report(new(FileStage.Downloading, "Setting “Always keep on this device”…", 0));
             api.SetPinState(path, CloudPinState.Pinned);
             repinIfInterrupted = false;
+            pinned = true;
 
             if (!options.WaitForDownload)
                 return new(FileStage.Done, "Set to “Always keep on this device” – the sync app downloads it in the background.", info);
@@ -83,7 +85,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                 step: "download", options, cancellationToken).ConfigureAwait(false);
 
             if (downloadError is not null)
-                return new(FileStage.Failed, $"Download didn't finish: {downloadError} The file stays set to “Always keep on this device”, so the sync app will keep trying.", local);
+                return new(FileStage.Failed, $"{EndSentence(downloadError)} The file stays set to “Always keep on this device”, so the sync app will keep trying.", local);
 
             return new(FileStage.Done, freeUp
                 ? $"Refreshed – fresh copy downloaded ({Elapsed(total)})."
@@ -91,9 +93,11 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return repinIfInterrupted && TryPin(path)
-                ? new(FileStage.Canceled, "Canceled – set back to “Always keep on this device”.")
-                : new(FileStage.Canceled, "Canceled.");
+            if (repinIfInterrupted && TryPin(path))
+                return new(FileStage.Canceled, "Canceled – set back to “Always keep on this device”.");
+            return new(FileStage.Canceled, pinned
+                ? "Canceled – the file stays set to “Always keep on this device” and keeps downloading in the background."
+                : "Canceled.");
         }
         catch (Exception ex)
         {
@@ -103,6 +107,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
 
     private FileResult Fail(string path, string message, CloudFileInfo? info, bool repin)
     {
+        message = EndSentence(message);
         if (repin && TryPin(path)) message += " The file was set back to “Always keep on this device”.";
         return new(FileStage.Failed, message, info);
     }
@@ -146,7 +151,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             cancellationToken.ThrowIfCancellationRequested();
 
             CloudFileInfo info = api.GetInfo(path);
-            if (!info.Exists) return (info, "the file disappeared while waiting.");
+            if (!info.Exists) return (info, "The file disappeared while waiting.");
             if (isDone(info)) return (info, null);
 
             if (info.OnDiskBytes != lastOnDisk)
@@ -169,7 +174,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             if (elapsed.Elapsed >= options.StepTimeout)
             {
                 string last = directError is null ? "" : $" Last error: {directError.Message}";
-                return (info, $"timed out after {Format(options.StepTimeout)} waiting to {step}.{last}");
+                return (info, $"Timed out after {Format(options.StepTimeout)} waiting to {step}.{last}");
             }
 
             if (direct is null && options.ForceIfProviderStalls && sinceChange.Elapsed >= options.ProviderGracePeriod)
@@ -184,6 +189,12 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
 
             await Task.Delay(options.PollInterval, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static string EndSentence(string text)
+    {
+        text = text.TrimEnd();
+        return text.EndsWith('.') || text.EndsWith('!') || text.EndsWith('?') ? text : text + ".";
     }
 
     private static string Format(TimeSpan t) =>

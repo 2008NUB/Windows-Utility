@@ -87,7 +87,7 @@ public class CloudFileProcessorTests
         var result = await Run(Fast with { ForceIfProviderStalls = false, StepTimeout = TimeSpan.FromMilliseconds(300) });
 
         Assert.Equal(FileStage.Failed, result.Stage);
-        Assert.Contains("timed out", result.Message);
+        Assert.StartsWith("Timed out", result.Message);
         Assert.DoesNotContain("Dehydrate", _api.Calls);
         Assert.Equal(CloudPinState.Pinned, file.Pin); // not left half-way as "Free up space"
     }
@@ -104,7 +104,7 @@ public class CloudFileProcessorTests
         var result = await Run();
 
         Assert.Equal(FileStage.Failed, result.Stage);
-        Assert.Contains("provider is not running", result.Message);
+        Assert.StartsWith("The cloud file provider is not running.", result.Message);
         Assert.Equal(CloudPinState.Pinned, file.Pin);
         Assert.Equal(file.Size, file.OnDisk); // local copy untouched
     }
@@ -215,6 +215,29 @@ public class CloudFileProcessorTests
 
         Assert.Equal(FileStage.Canceled, result.Stage);
         Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Contains("set back", result.Message);
+    }
+
+    [Fact]
+    public async Task Cancel_WhileDownloading_FileStaysPinned()
+    {
+        var file = _api.Add(FilePath, f => f.ProviderHandlesPin = false);
+        using var cts = new CancellationTokenSource();
+        var progress = new CancelOnStage(FileStage.Downloading, cts);
+
+        var result = await Run(Fast with { ForceIfProviderStalls = false }, progress, cts.Token);
+
+        Assert.Equal(FileStage.Canceled, result.Stage);
+        Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Contains("keeps downloading", result.Message);
+    }
+
+    private sealed class CancelOnStage(FileStage stage, CancellationTokenSource cts) : IProgress<FileProgress>
+    {
+        public void Report(FileProgress value)
+        {
+            if (value.Stage == stage) cts.Cancel();
+        }
     }
 
     [Fact]
