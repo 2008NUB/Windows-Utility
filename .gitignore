@@ -8,3 +8,6 @@ TestResults/
 *.user
 *.suo
 *.binlog
+
+# Built by build.cmd
+/CloudFileRefresher.exe

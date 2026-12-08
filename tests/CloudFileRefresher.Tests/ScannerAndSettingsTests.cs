@@ -1,3 +1,4 @@
+using CloudFileRefresher.Core.CloudFiles;
 using CloudFileRefresher.Core.Processing;
 using CloudFileRefresher.Core.Scanning;
 using CloudFileRefresher.Core.Settings;
@@ -48,6 +49,59 @@ public sealed class ScannerAndSettingsTests : IDisposable
     }
 
     [Fact]
+    public void Scan_FiltersByCloudState()
+    {
+        Touch(@"A\Local.rvt");
+        Touch(@"A\Pinned.rvt");
+        Touch(@"A\Partial.rvt");
+        Touch(@"A\Cloud.rvt");
+        CloudState Classify(ScannedFile f) => Path.GetFileNameWithoutExtension(f.Name) switch
+        {
+            "Pinned" => CloudState.AlwaysOnDevice,
+            "Partial" => CloudState.PartlyOnDevice,
+            "Cloud" => CloudState.OnlineOnly,
+            _ => CloudState.OnDevice,
+        };
+
+        var defaults = FileScanner.Scan(_root, FileFilter.FromSettings(new AppSettings()), classify: Classify);
+        Assert.Equal(["Local.rvt", "Partial.rvt", "Pinned.rvt"], defaults.Files.Select(f => f.Name));
+        Assert.Equal(1, defaults.SkippedByCloudState);
+        Assert.Equal(CloudState.PartlyOnDevice, defaults.Files[1].State);
+
+        var onlineOnly = FileScanner.Scan(_root, FileFilter.FromSettings(new AppSettings
+        {
+            IncludeOnDevice = false, IncludeAlwaysOnDevice = false, IncludePartlyOnDevice = false, IncludeOnlineOnly = true,
+        }), classify: Classify);
+        Assert.Equal(["Cloud.rvt"], onlineOnly.Files.Select(f => f.Name));
+        Assert.Equal(3, onlineOnly.SkippedByCloudState);
+    }
+
+    [Fact]
+    public void Scan_WithoutClassifier_UsesAttributes()
+    {
+        Touch(@"A\Local.rvt");
+        var result = FileScanner.Scan(_root, FileFilter.FromSettings(new AppSettings()));
+        Assert.Equal(CloudState.OnDevice, Assert.Single(result.Files).State);
+    }
+
+    [Theory]
+    [InlineData(FileAttributes.Archive, CloudState.OnDevice)]
+    [InlineData(FileAttributes.Archive | CloudAttributes.Pinned, CloudState.AlwaysOnDevice)]
+    [InlineData(FileAttributes.Archive | CloudAttributes.Unpinned | CloudAttributes.RecallOnDataAccess, CloudState.OnlineOnly)]
+    [InlineData(FileAttributes.Offline, CloudState.OnlineOnly)]
+    public void ClassifiesStateFromAttributes(FileAttributes attributes, CloudState expected) =>
+        Assert.Equal(expected, CloudAttributes.Classify(attributes));
+
+    [Fact]
+    public void Settings_DefaultCloudStatesAreLocalFilesOnly()
+    {
+        var states = new AppSettings().IncludedCloudStates();
+        Assert.Equal(
+            new HashSet<CloudState> { CloudState.OnDevice, CloudState.AlwaysOnDevice, CloudState.PartlyOnDevice },
+            states);
+    }
+
+    [Fact]
     public void Scan_MissingFolder_Throws() =>
         Assert.Throws<DirectoryNotFoundException>(() =>
             FileScanner.Scan(Path.Combine(_root, "nope"), FileFilter.FromSettings(new AppSettings())));
@@ -80,6 +134,8 @@ public sealed class ScannerAndSettingsTests : IDisposable
             ForceIfProviderStalls = false,
             ProviderGraceSeconds = 45,
             TimeoutMinutes = 12,
+            IncludeOnDevice = false,
+            IncludeOnlineOnly = true,
         };
 
         store.Save(saved);
@@ -97,6 +153,9 @@ public sealed class ScannerAndSettingsTests : IDisposable
         Assert.False(loaded.ForceIfProviderStalls);
         Assert.Equal(45, loaded.ProviderGraceSeconds);
         Assert.Equal(12, loaded.TimeoutMinutes);
+        Assert.False(loaded.IncludeOnDevice);
+        Assert.True(loaded.IncludeAlwaysOnDevice);
+        Assert.True(loaded.IncludeOnlineOnly);
         Assert.Contains("\"FreeUpSpaceOnly\"", File.ReadAllText(store.FilePath)); // enums saved readably
     }
 

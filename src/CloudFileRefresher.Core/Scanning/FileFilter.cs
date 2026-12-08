@@ -1,5 +1,6 @@
 using System.IO.Enumeration;
 using System.Text.RegularExpressions;
+using CloudFileRefresher.Core.CloudFiles;
 using CloudFileRefresher.Core.Settings;
 
 namespace CloudFileRefresher.Core.Scanning;
@@ -20,8 +21,9 @@ public sealed partial class FileFilter
     private static readonly char[] TermSeparators = [';', '\r', '\n'];
 
     public FileFilter(string? fileTypes, string? nameFilter, string? excludeNames, string? excludeFolders,
-        bool excludeRevitBackups)
+        bool excludeRevitBackups, IEnumerable<CloudState>? cloudStates = null)
     {
+        CloudStates = new HashSet<CloudState>(cloudStates ?? Core.CloudFiles.CloudStates.All);
         Extensions = ParseExtensions(fileTypes);
         NameTerms = SplitTerms(nameFilter, TermSeparators);
         ExcludedNameTerms = SplitTerms(excludeNames, TermSeparators);
@@ -30,7 +32,12 @@ public sealed partial class FileFilter
     }
 
     public static FileFilter FromSettings(AppSettings s) =>
-        new(s.FileTypes, s.NameFilter, s.ExcludeNames, s.ExcludeFolders, s.ExcludeRevitBackups);
+        new(s.FileTypes, s.NameFilter, s.ExcludeNames, s.ExcludeFolders, s.ExcludeRevitBackups, s.IncludedCloudStates());
+
+    /// <summary>Cloud states to keep in the list. All four means no filtering.</summary>
+    public IReadOnlySet<CloudState> CloudStates { get; }
+
+    public bool FiltersCloudState => CloudStates.Count < Core.CloudFiles.CloudStates.All.Count;
 
     /// <summary>Normalized extensions such as ".rvt". Empty means any type.</summary>
     public IReadOnlyList<string> Extensions { get; }

@@ -13,9 +13,21 @@ Several files are processed at the same time. Each file shows its own status and
 
 * **Download:** open the latest successful run under **Actions → Build** in this repository and download the
   `CloudFileRefresher-win-x64` artifact. It contains a single `CloudFileRefresher.exe`: no install and no .NET needed.
-* **Or build it yourself:** see [Building](#building).
+* **Or build it yourself:** double-click `build.cmd` in the repository folder (needs the .NET 10 SDK). It puts the
+  release `CloudFileRefresher.exe` right next to it. Run it again after each `git pull` to update the exe.
 
 Run it as yourself, **not** "as administrator". Your cloud files belong to your own Windows session.
+
+### Sharing it with a team from a server
+
+Copy `CloudFileRefresher.exe` to a shared folder, for example `\\server\Tools\CloudFileRefresher\`. Everyone can
+run it from there or copy it to their own PC.
+
+* Each person's settings and logs are kept in their own profile, so people don't overwrite each other's settings.
+* It always works on the files of the person running it: their own Desktop Connector folder on their own PC.
+  Run it on each person's PC, not on the server.
+* Windows may warn the first time it's run from the network because the exe isn't signed. Choose **Run anyway**, or
+  ask IT to allow it.
 
 ## Using it
 
@@ -40,6 +52,7 @@ Your settings are saved per Windows user in `%APPDATA%\CloudFileRefresher\settin
 | Option | What it does |
 | --- | --- |
 | Refresh / Free up space only / Always keep on this device only | Refresh does both steps (the fix). The other two do one step. |
+| Only files that are… | Cloud states to list and process: On this device, Always on this device, Partly on this device, Online-only. By default only files with a local copy are listed; tick Online-only to include files that are already cloud-only. Scan again after changing these. |
 | Files at a time | How many files are processed in parallel (1–16, default 4). |
 | Time limit per step | Give up on a file if freeing up space or downloading takes longer than this (default 30 min). |
 | Wait for each fresh download to finish | Untick to set "Always keep on this device" and move on. Desktop Connector then downloads in the background. |
@@ -76,7 +89,14 @@ Code layout:
 
 ## Building
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+
+Double-click **`build.cmd`** in the repository folder. It runs the tests, builds the self-contained release exe and
+copies it to `CloudFileRefresher.exe` in the repository folder, replacing the previous one. Close the app first, or
+the old exe can't be replaced. The exe is not committed to git (`.gitignore` excludes it). From a script, use
+`build.cmd --skip-tests --no-pause`.
+
+Or run the steps yourself:
 
 ```bash
 dotnet test tests/CloudFileRefresher.Tests
@@ -86,5 +106,5 @@ dotnet test tests/CloudFileRefresher.Tests
 dotnet publish src/CloudFileRefresher/CloudFileRefresher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
 ```
 
-The second command produces `publish/CloudFileRefresher.exe`. CI (`.github/workflows/build.yml`) also starts the
+The second command produces `publish/CloudFileRefresher.exe`. CI builds with `build.cmd`, then starts the
 real app on Windows with `--smoke-test` and keeps a screenshot as a build artifact.
