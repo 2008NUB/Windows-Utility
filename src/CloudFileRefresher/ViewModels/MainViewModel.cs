@@ -273,6 +273,16 @@ public sealed class MainViewModel : ObservableObject
                 return;
             }
 
+            string root = _rootFolder;
+            SyncRootInfo? provider = await Task.Run(() => TryGetProvider(root), ct);
+            if (provider is { ReportsProblem: true } && !Dialogs.Confirm(
+                    $"{provider.DisplayName} says it has {provider.StatusText}.\n\nFiles could be freed up but not downloaded again " +
+                    "until it is working. Check Desktop Connector first.\n\nStart anyway?"))
+            {
+                StatusText = "Not started – check Desktop Connector.";
+                return;
+            }
+
             await RunAsync(files, ct);
         }
         catch (OperationCanceledException)
@@ -293,10 +303,13 @@ public sealed class MainViewModel : ObservableObject
         // slot before each step.
         using var freeUpSlots = new SemaphoreSlim(settings.FreeUpParallel);
         using var downloadSlots = new SemaphoreSlim(settings.DownloadParallel);
+        // Notices when the sync app stops working for every file, and then stops new files from being started.
+        var monitor = new RunMonitor();
         ProcessingOptions options = ProcessingOptions.FromSettings(settings) with
         {
             FreeUpSlots = freeUpSlots,
             DownloadSlots = downloadSlots,
+            Monitor = monitor,
         };
         var processor = new CloudFileProcessor(_api);
         SynchronizationContext ui = SynchronizationContext.Current ?? new SynchronizationContext();
@@ -310,6 +323,9 @@ public sealed class MainViewModel : ObservableObject
 
         using RunLog? log = TryCreateLog();
         log?.Write($"Mode: {settings.Mode} | Folder: {settings.RootFolder} | Files: {files.Count} | Free up at a time: {settings.FreeUpParallel} | Download at a time: {settings.DownloadParallel}");
+
+        // A long run is unattended: keep the PC from going to sleep until it finishes.
+        using var awake = KeepAwake.Start();
 
         try
         {
@@ -341,6 +357,8 @@ public sealed class MainViewModel : ObservableObject
 
         string summary = $"Finished in {clock.Elapsed:h\\:mm\\:ss}: {_done:N0} done, {_skipped:N0} skipped, {_failed:N0} failed" +
                          (_canceled > 0 ? $", {_canceled:N0} canceled" : "") + ".";
+        if (monitor.Tripped)
+            summary += $" Stopped starting new files after {monitor.FailureLimit} failed in a row – check Desktop Connector.";
         if (_failed + _skipped + _canceled > 0) summary += " Use \"Tick problems\" then Start to retry those files.";
         log?.Write(summary);
         OverallPercent = 100;

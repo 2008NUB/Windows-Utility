@@ -31,6 +31,9 @@ internal sealed class FakeCloudFileApi : ICloudFileApi
         /// <summary>Bytes the sync app downloads per poll.</summary>
         public long DownloadChunk { get; set; } = long.MaxValue;
 
+        /// <summary>The next this many state reads fail, like during a sync app restart.</summary>
+        public int ReadErrors { get; set; }
+
         public Exception? DehydrateError { get; set; }
         public Exception? HydrateError { get; set; }
     }
@@ -55,6 +58,11 @@ internal sealed class FakeCloudFileApi : ICloudFileApi
         lock (_gate)
         {
             if (!Files.TryGetValue(path, out var f) || !f.Exists) return CloudFileInfo.Missing(path);
+            if (f.ReadErrors > 0)
+            {
+                f.ReadErrors--;
+                throw new IOException("The cloud sync provider is not running.");
+            }
 
             if (f.IsPlaceholder)
             {
