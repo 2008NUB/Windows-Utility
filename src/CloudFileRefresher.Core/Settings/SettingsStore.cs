@@ -28,7 +28,7 @@ public sealed class SettingsStore
             if (File.Exists(FilePath))
             {
                 var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOptions);
-                if (loaded is not null) return loaded.Normalize();
+                if (loaded is not null) return Upgrade(loaded).Normalize();
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -41,6 +41,7 @@ public sealed class SettingsStore
 
     public void Save(AppSettings settings)
     {
+        settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
         string? folder = Path.GetDirectoryName(FilePath);
         if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
 
@@ -48,5 +49,16 @@ public sealed class SettingsStore
         string temp = FilePath + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(settings, JsonOptions));
         File.Move(temp, FilePath, overwrite: true);
+    }
+
+    private static AppSettings Upgrade(AppSettings settings)
+    {
+        // Version 1 searched only ".rvt" by default. Families are now included too, unless the user
+        // had already changed the file types themselves.
+        if (settings.SettingsVersion < 2 && string.Equals(settings.FileTypes?.Trim(), ".rvt", StringComparison.OrdinalIgnoreCase))
+            settings.FileTypes = AppSettings.DefaultFileTypes;
+
+        settings.SettingsVersion = AppSettings.CurrentSettingsVersion;
+        return settings;
     }
 }
