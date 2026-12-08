@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace CloudFileRefresher.Core.Settings;
 
 public enum ProcessingMode
@@ -15,7 +17,7 @@ public sealed class AppSettings
     public const string DefaultFileTypes = ".rvt; .rfa";
 
     /// <summary>Version of the settings file format; see <see cref="SettingsStore.Load"/> for upgrades.</summary>
-    public const int CurrentSettingsVersion = 2;
+    public const int CurrentSettingsVersion = 3;
 
     /// <summary>Written by <see cref="SettingsStore.Save"/>; 0 for files saved before versioning was added.</summary>
     public int SettingsVersion { get; set; }
@@ -55,8 +57,16 @@ public sealed class AppSettings
         return states;
     }
 
-    /// <summary>How many files are processed at the same time.</summary>
-    public int MaxParallel { get; set; } = 4;
+    /// <summary>How many files free up space at the same time. Freeing up space moves no data, so it can be higher.</summary>
+    public int FreeUpParallel { get; set; } = DefaultFreeUpParallel;
+
+    /// <summary>How many files download at the same time. Each download is a full copy of the file.</summary>
+    public int DownloadParallel { get; set; } = DefaultDownloadParallel;
+
+    /// <summary>The single "files at a time" value of settings version 2 and older; only read, never written.</summary>
+    [JsonPropertyName("MaxParallel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LegacyMaxParallel { get; set; }
 
     /// <summary>Wait for each re-download to finish (shows download progress).</summary>
     public bool WaitForDownload { get; set; } = true;
@@ -69,6 +79,8 @@ public sealed class AppSettings
     /// <summary>Per-step time limit for a single file.</summary>
     public int TimeoutMinutes { get; set; } = 30;
 
+    public const int DefaultFreeUpParallel = 8;
+    public const int DefaultDownloadParallel = 4;
     public const int MaxParallelLimit = 16;
 
     /// <summary>Clamps numbers into sensible ranges and fills in a default root folder.</summary>
@@ -81,7 +93,8 @@ public sealed class AppSettings
         ExcludeFolders ??= "";
         ExcludeNames ??= "";
         if (!Enum.IsDefined(Mode)) Mode = ProcessingMode.Refresh;
-        MaxParallel = Math.Clamp(MaxParallel, 1, MaxParallelLimit);
+        FreeUpParallel = Math.Clamp(FreeUpParallel, 1, MaxParallelLimit);
+        DownloadParallel = Math.Clamp(DownloadParallel, 1, MaxParallelLimit);
         ProviderGraceSeconds = Math.Clamp(ProviderGraceSeconds, 5, 600);
         TimeoutMinutes = Math.Clamp(TimeoutMinutes, 1, 24 * 60);
         return this;

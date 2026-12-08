@@ -53,7 +53,8 @@ Your settings are saved per Windows user in `%APPDATA%\CloudFileRefresher\settin
 | --- | --- |
 | Refresh / Free up space only / Always keep on this device only | Refresh does both steps (the fix). The other two do one step. |
 | Only files that are… | Cloud states to list and process: On this device, Always on this device, Partly on this device, Online-only. By default only files with a local copy are listed; tick Online-only to include files that are already cloud-only. Scan again after changing these. |
-| Files at a time | How many files are processed in parallel (1–16, default 4). |
+| At a time – free up | How many files free up space at once (1–16, default 8). Freeing up space moves no data, so this can be higher. |
+| At a time – download | How many files download at once (1–16, default 4). Each is a full copy of the file: lower it on a slow connection, or if files often need to be forced through or time out. A freed-up file waits, online-only, for a download slot. |
 | Time limit per step | Give up on a file if freeing up space or downloading takes longer than this (default 30 min). |
 | Wait for each fresh download to finish | Untick to set "Always keep on this device" and move on. Desktop Connector then downloads in the background. |
 | If no response within N s, do it directly | Desktop Connector normally does the work, just as when you use Explorer's right-click menu. If it makes no progress for N seconds (default 30), the app asks Windows to free up space or download directly. |

@@ -43,6 +43,16 @@ public sealed record ProcessingOptions
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMilliseconds(750);
 
+    /// <summary>
+    /// Shared by all files of a run: limits how many files free up space at the same time. Null means no limit.
+    /// </summary>
+    public SemaphoreSlim? FreeUpSlots { get; init; }
+
+    /// <summary>
+    /// Shared by all files of a run: limits how many files download at the same time. Null means no limit.
+    /// </summary>
+    public SemaphoreSlim? DownloadSlots { get; init; }
+
     public static ProcessingOptions FromSettings(AppSettings s) => new()
     {
         Mode = s.Mode,

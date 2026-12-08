@@ -129,7 +129,8 @@ public sealed class ScannerAndSettingsTests : IDisposable
             ExcludeFolders = "Archive",
             ExcludeNames = "_old",
             Mode = ProcessingMode.FreeUpSpaceOnly,
-            MaxParallel = 6,
+            FreeUpParallel = 10,
+            DownloadParallel = 6,
             WaitForDownload = false,
             ForceIfProviderStalls = false,
             ProviderGraceSeconds = 45,
@@ -148,7 +149,9 @@ public sealed class ScannerAndSettingsTests : IDisposable
         Assert.Equal("Archive", loaded.ExcludeFolders);
         Assert.Equal("_old", loaded.ExcludeNames);
         Assert.Equal(ProcessingMode.FreeUpSpaceOnly, loaded.Mode);
-        Assert.Equal(6, loaded.MaxParallel);
+        Assert.Equal(10, loaded.FreeUpParallel);
+        Assert.Equal(6, loaded.DownloadParallel);
+        Assert.DoesNotContain("MaxParallel", File.ReadAllText(store.FilePath));
         Assert.False(loaded.WaitForDownload);
         Assert.False(loaded.ForceIfProviderStalls);
         Assert.Equal(45, loaded.ProviderGraceSeconds);
@@ -191,8 +194,33 @@ public sealed class ScannerAndSettingsTests : IDisposable
         var loaded = new SettingsStore(path).Load();
 
         Assert.Equal(expected, loaded.FileTypes);
-        Assert.Equal(3, loaded.MaxParallel);
+        Assert.Equal(3, loaded.FreeUpParallel);
+        Assert.Equal(3, loaded.DownloadParallel);
         Assert.Equal(AppSettings.CurrentSettingsVersion, loaded.SettingsVersion);
+    }
+
+    [Theory]
+    [InlineData(4, 8, 4)]   // old default: free-up gets the new, higher default
+    [InlineData(2, 2, 2)]   // user's own value is kept for both steps
+    [InlineData(12, 12, 12)]
+    public void Settings_FromVersion2_SplitFilesAtATime(int old, int expectedFreeUp, int expectedDownload)
+    {
+        string path = Path.Combine(_root, "v2-parallel.json");
+        File.WriteAllText(path, $$"""{ "SettingsVersion": 2, "RootFolder": "", "MaxParallel": {{old}} }""");
+
+        var loaded = new SettingsStore(path).Load();
+
+        Assert.Equal(expectedFreeUp, loaded.FreeUpParallel);
+        Assert.Equal(expectedDownload, loaded.DownloadParallel);
+        Assert.Null(loaded.LegacyMaxParallel);
+    }
+
+    [Fact]
+    public void Settings_DefaultLimits()
+    {
+        var s = new AppSettings();
+        Assert.Equal(8, s.FreeUpParallel);
+        Assert.Equal(4, s.DownloadParallel);
     }
 
     [Fact]
@@ -207,9 +235,10 @@ public sealed class ScannerAndSettingsTests : IDisposable
     [Fact]
     public void Settings_AreClampedToSafeRanges()
     {
-        var s = new AppSettings { MaxParallel = 500, ProviderGraceSeconds = 0, TimeoutMinutes = -3 }.Normalize();
+        var s = new AppSettings { FreeUpParallel = 500, DownloadParallel = 0, ProviderGraceSeconds = 0, TimeoutMinutes = -3 }.Normalize();
 
-        Assert.Equal(AppSettings.MaxParallelLimit, s.MaxParallel);
+        Assert.Equal(AppSettings.MaxParallelLimit, s.FreeUpParallel);
+        Assert.Equal(1, s.DownloadParallel);
         Assert.Equal(5, s.ProviderGraceSeconds);
         Assert.Equal(1, s.TimeoutMinutes);
     }

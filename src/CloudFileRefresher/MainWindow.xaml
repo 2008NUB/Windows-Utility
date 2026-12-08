@@ -114,9 +114,14 @@
                         </WrapPanel>
                     </StackPanel>
 
-                    <TextBlock Grid.Row="1" Text="Files at a time:" VerticalAlignment="Center" Margin="0,6,0,0" />
-                    <TextBox Grid.Row="1" Grid.Column="1" Style="{StaticResource SmallNumber}" Margin="6,6,6,0"
-                             Text="{Binding MaxParallel}" ToolTip="How many files are processed at the same time (1–16)." />
+                    <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="At a time – free up" VerticalAlignment="Center" />
+                        <TextBox Style="{StaticResource SmallNumber}" Margin="4,0,10,0" Text="{Binding FreeUpParallel}"
+                                 ToolTip="How many files free up space at the same time (1–16). Freeing up space moves no data, so this can be higher." />
+                        <TextBlock Text="download" VerticalAlignment="Center" />
+                        <TextBox Style="{StaticResource SmallNumber}" Margin="4,0,0,0" Text="{Binding DownloadParallel}"
+                                 ToolTip="How many files download at the same time (1–16). Each one is a full copy of the file, so keep this lower on a slow connection." />
+                    </StackPanel>
 
                     <TextBlock Grid.Row="2" Text="Time limit per step:" VerticalAlignment="Center" Margin="0,4,0,0" />
                     <TextBox Grid.Row="2" Grid.Column="1" Style="{StaticResource SmallNumber}" Margin="6,4,6,0"

@@ -30,7 +30,8 @@ public sealed class MainViewModel : ObservableObject
     private bool _includeAlwaysOnDevice;
     private bool _includePartlyOnDevice;
     private bool _includeOnlineOnly;
-    private int _maxParallel;
+    private int _freeUpParallel;
+    private int _downloadParallel;
     private bool _waitForDownload;
     private bool _forceIfProviderStalls;
     private int _providerGraceSeconds;
@@ -112,7 +113,8 @@ public sealed class MainViewModel : ObservableObject
         OverallPercent = 0;
         StatusText = "Cloud states changed – click Scan to list the matching files again.";
     }
-    public int MaxParallel { get => _maxParallel; set => SetProperty(ref _maxParallel, value); }
+    public int FreeUpParallel { get => _freeUpParallel; set => SetProperty(ref _freeUpParallel, value); }
+    public int DownloadParallel { get => _downloadParallel; set => SetProperty(ref _downloadParallel, value); }
     public bool WaitForDownload { get => _waitForDownload; set => SetProperty(ref _waitForDownload, value); }
     public bool ForceIfProviderStalls { get => _forceIfProviderStalls; set => SetProperty(ref _forceIfProviderStalls, value); }
     public int ProviderGraceSeconds { get => _providerGraceSeconds; set => SetProperty(ref _providerGraceSeconds, value); }
@@ -145,7 +147,8 @@ public sealed class MainViewModel : ObservableObject
         try
         {
             AppSettings s = ToSettings();
-            MaxParallel = s.MaxParallel;
+            FreeUpParallel = s.FreeUpParallel;
+            DownloadParallel = s.DownloadParallel;
             ProviderGraceSeconds = s.ProviderGraceSeconds;
             TimeoutMinutes = s.TimeoutMinutes;
             _store.Save(s);
@@ -286,7 +289,15 @@ public sealed class MainViewModel : ObservableObject
     {
         AppSettings settings = ToSettings();
         SaveSettings();
-        ProcessingOptions options = ProcessingOptions.FromSettings(settings);
+        // Each step has its own limit. Enough files run at once to keep both steps busy; a file waits for a
+        // slot before each step.
+        using var freeUpSlots = new SemaphoreSlim(settings.FreeUpParallel);
+        using var downloadSlots = new SemaphoreSlim(settings.DownloadParallel);
+        ProcessingOptions options = ProcessingOptions.FromSettings(settings) with
+        {
+            FreeUpSlots = freeUpSlots,
+            DownloadSlots = downloadSlots,
+        };
         var processor = new CloudFileProcessor(_api);
         SynchronizationContext ui = SynchronizationContext.Current ?? new SynchronizationContext();
 
@@ -298,12 +309,12 @@ public sealed class MainViewModel : ObservableObject
         var clock = Stopwatch.StartNew();
 
         using RunLog? log = TryCreateLog();
-        log?.Write($"Mode: {settings.Mode} | Folder: {settings.RootFolder} | Files: {files.Count} | At a time: {settings.MaxParallel}");
+        log?.Write($"Mode: {settings.Mode} | Folder: {settings.RootFolder} | Files: {files.Count} | Free up at a time: {settings.FreeUpParallel} | Download at a time: {settings.DownloadParallel}");
 
         try
         {
             await Parallel.ForEachAsync(files,
-                new ParallelOptions { MaxDegreeOfParallelism = settings.MaxParallel, CancellationToken = ct },
+                new ParallelOptions { MaxDegreeOfParallelism = settings.FreeUpParallel + settings.DownloadParallel, CancellationToken = ct },
                 async (item, token) =>
                 {
                     FileResult result = await processor.ProcessAsync(item.FullPath, options, item, token).ConfigureAwait(false);
@@ -460,7 +471,8 @@ public sealed class MainViewModel : ObservableObject
         IncludeAlwaysOnDevice = s.IncludeAlwaysOnDevice;
         IncludePartlyOnDevice = s.IncludePartlyOnDevice;
         IncludeOnlineOnly = s.IncludeOnlineOnly;
-        MaxParallel = s.MaxParallel;
+        FreeUpParallel = s.FreeUpParallel;
+        DownloadParallel = s.DownloadParallel;
         WaitForDownload = s.WaitForDownload;
         ForceIfProviderStalls = s.ForceIfProviderStalls;
         ProviderGraceSeconds = s.ProviderGraceSeconds;
@@ -480,7 +492,8 @@ public sealed class MainViewModel : ObservableObject
         IncludeAlwaysOnDevice = IncludeAlwaysOnDevice,
         IncludePartlyOnDevice = IncludePartlyOnDevice,
         IncludeOnlineOnly = IncludeOnlineOnly,
-        MaxParallel = MaxParallel,
+        FreeUpParallel = FreeUpParallel,
+        DownloadParallel = DownloadParallel,
         WaitForDownload = WaitForDownload,
         ForceIfProviderStalls = ForceIfProviderStalls,
         ProviderGraceSeconds = ProviderGraceSeconds,

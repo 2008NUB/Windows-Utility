@@ -40,6 +40,81 @@ public class CloudFileProcessorTests
     }
 
     [Fact]
+    public async Task FreeUpSlotsFull_FileWaitsWithoutChanges_ThenRuns()
+    {
+        _api.Add(FilePath);
+        using var freeUp = new SemaphoreSlim(1);
+        using var download = new SemaphoreSlim(1);
+        await freeUp.WaitAsync(); // another file holds the only free-up slot
+        var progress = new RecordingProgress();
+
+        var run = Run(Fast with { FreeUpSlots = freeUp, DownloadSlots = download }, progress);
+        await WaitUntil(() => progress.Reports.Any(r => r.Message.Contains("free-up slot")));
+        Assert.Empty(_api.Calls);
+        Assert.False(run.IsCompleted);
+
+        freeUp.Release();
+        var result = await run;
+
+        Assert.Equal(FileStage.Done, result.Stage);
+        Assert.Equal(["Pin:Unpinned", "Pin:Pinned"], _api.Calls);
+        Assert.Equal(1, freeUp.CurrentCount);   // both slots given back
+        Assert.Equal(1, download.CurrentCount);
+    }
+
+    [Fact]
+    public async Task DownloadSlotsFull_FileWaitsOnlineOnly_ThenDownloads()
+    {
+        var file = _api.Add(FilePath);
+        using var freeUp = new SemaphoreSlim(1);
+        using var download = new SemaphoreSlim(1);
+        await download.WaitAsync(); // another file is downloading
+        var progress = new RecordingProgress();
+
+        var run = Run(Fast with { FreeUpSlots = freeUp, DownloadSlots = download }, progress);
+        await WaitUntil(() => progress.Reports.Any(r => r.Message.Contains("download slot")));
+        Assert.Equal(["Pin:Unpinned"], _api.Calls);
+        Assert.Equal(0, file.OnDisk);
+        Assert.Equal(1, freeUp.CurrentCount); // free-up slot already given back for the next file
+
+        download.Release();
+        var result = await run;
+
+        Assert.Equal(FileStage.Done, result.Stage);
+        Assert.Equal(file.Size, file.OnDisk);
+        Assert.Equal(1, download.CurrentCount);
+    }
+
+    [Fact]
+    public async Task CanceledWhileWaitingForDownloadSlot_SetsFileBack()
+    {
+        var file = _api.Add(FilePath);
+        using var download = new SemaphoreSlim(1);
+        await download.WaitAsync();
+        var progress = new RecordingProgress();
+        using var cts = new CancellationTokenSource();
+
+        var run = Run(Fast with { DownloadSlots = download }, progress, cts.Token);
+        await WaitUntil(() => progress.Reports.Any(r => r.Message.Contains("download slot")));
+        cts.Cancel();
+        var result = await run;
+
+        Assert.Equal(FileStage.Canceled, result.Stage);
+        Assert.Equal(CloudPinState.Pinned, file.Pin);
+        Assert.Equal(0, download.CurrentCount); // never took the other file's slot
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("Condition not met in time.");
+            await Task.Delay(5);
+        }
+    }
+
+    [Fact]
     public async Task Refresh_ReportsDownloadPercent()
     {
         _api.Add(FilePath, f => f.DownloadChunk = 250);

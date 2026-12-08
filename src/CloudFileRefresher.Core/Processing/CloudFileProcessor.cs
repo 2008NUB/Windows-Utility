@@ -21,6 +21,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         var total = Stopwatch.StartNew();
         bool repinIfInterrupted = false;
         bool pinned = false;
+        Slot freeUpSlot = Slot.None, downloadSlot = Slot.None;
         try
         {
             progress?.Report(new(FileStage.Checking, "Checking…"));
@@ -36,6 +37,20 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             bool keep = options.Mode != ProcessingMode.FreeUpSpaceOnly;
 
             // Step 1: Free up space.
+            if (freeUp && !info.IsOnlineOnly)
+            {
+                freeUpSlot = await Slot.AcquireAsync(options.FreeUpSlots,
+                    () => progress?.Report(new(FileStage.Queued, "Waiting for a free-up slot…")), cancellationToken).ConfigureAwait(false);
+                if (freeUpSlot.Waited)
+                {
+                    // The file may have changed while it waited for a slot.
+                    progress?.Report(new(FileStage.Checking, "Checking…"));
+                    info = api.GetInfo(path);
+                    if (!info.Exists)
+                        return new(FileStage.Failed, "File not found – it may have been moved, renamed or deleted.", info);
+                }
+            }
+
             if (freeUp && !info.IsOnlineOnly)
             {
                 if (info.InSync == CloudInSyncState.NotInSync)
@@ -58,6 +73,7 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
                 if (error is not null) return Fail(path, error, freed, repinIfInterrupted);
                 info = freed!;
             }
+            freeUpSlot.Dispose();
 
             if (freeUp)
             {
@@ -66,6 +82,10 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
             }
 
             // Step 2: Always keep on this device (triggers a fresh download).
+            downloadSlot = await Slot.AcquireAsync(options.DownloadSlots,
+                () => progress?.Report(freeUp
+                    ? new(FileStage.OnlineOnly, "Online-only – waiting for a download slot…")
+                    : new(FileStage.Queued, "Waiting for a download slot…")), cancellationToken).ConfigureAwait(false);
             progress?.Report(new(FileStage.Downloading, "Setting “Always keep on this device”…", 0));
             api.SetPinState(path, CloudPinState.Pinned);
             repinIfInterrupted = false;
@@ -103,6 +123,41 @@ public sealed class CloudFileProcessor(ICloudFileApi api)
         {
             return Fail(path, ex.Message, null, repinIfInterrupted);
         }
+        finally
+        {
+            freeUpSlot.Dispose();
+            downloadSlot.Dispose();
+        }
+    }
+
+    /// <summary>A place in <see cref="ProcessingOptions.FreeUpSlots"/> or <see cref="ProcessingOptions.DownloadSlots"/>.</summary>
+    private sealed class Slot : IDisposable
+    {
+        public static readonly Slot None = new(null, waited: false);
+
+        private SemaphoreSlim? _semaphore;
+
+        private Slot(SemaphoreSlim? semaphore, bool waited)
+        {
+            _semaphore = semaphore;
+            Waited = waited;
+        }
+
+        /// <summary>True if the file had to wait for the slot.</summary>
+        public bool Waited { get; }
+
+        /// <summary>Takes a slot, calling <paramref name="onWait"/> first if none is free. No limit: returns at once.</summary>
+        public static async Task<Slot> AcquireAsync(SemaphoreSlim? semaphore, Action onWait, CancellationToken ct)
+        {
+            if (semaphore is null) return None;
+            if (semaphore.Wait(0)) return new(semaphore, waited: false);
+            onWait();
+            await semaphore.WaitAsync(ct).ConfigureAwait(false);
+            return new(semaphore, waited: true);
+        }
+
+        /// <summary>Frees the slot; safe to call more than once.</summary>
+        public void Dispose() => Interlocked.Exchange(ref _semaphore, null)?.Release();
     }
 
     private FileResult Fail(string path, string message, CloudFileInfo? info, bool repin)
